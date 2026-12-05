@@ -36,43 +36,60 @@ The board ranks every protocol the house rule calls pre-token — the watchlist'
 products of tokens that already trade out of the ranking. Live-token protocols
 are shown apart, at the market's own values.
 
-## The model — radar-4 (current)
+## The model — radar-5 (current)
 
 Two fitted models, multiplied — nothing is a hand-set multiplier, and no
 protocol name is ever special-cased:
 
 - **Value if it launches:** a recency-weighted OLS fit of ln market cap on
   ln TVL over the snapshot's own traded comparables (119 protocols with a
-  usable cap): ln cap = 8.180 + 0.458 · ln TVL on this snapshot. The weights
-  came from a printed experiment, not a guess: a time-decay refit (weights
-  halving every 12 months of listing age, the half-life fixed in advance)
-  scored walk-forward ×7.16 against the unweighted fit's ×7.23 and
-  leave-one-out ×4.82 against ×4.82, so it was adopted under the stated rule
-  (walk-forward must improve, leave-one-out no more than 5% worse). Against
-  the flat median multiple the radar-2 model used (×5.88 / ×8.76), the
-  adopted fit misses by ×4.82 (leave-one-out) and ×7.16 (walk-forward).
+  usable cap), plus category offsets shrunk by a ridge pseudo-count of
+  λ=16: ln cap = 8.180 + 0.458 · ln TVL + category offset on this snapshot.
+  The weights came from a printed experiment, not a guess: a time-decay
+  refit (weights halving every 12 months of listing age, fixed in advance)
+  scored walk-forward ×7.16 against the unweighted fit's ×7.23. The ridge
+  was retested under that weighted fit in round 6 at λ = 16/32/64/128 —
+  all four passed both held-out tests and λ=16 was best — after round 4
+  had rejected category offsets under the unweighted fit. Against the flat
+  median multiple the radar-2 model used (×5.88 / ×8.76), the adopted fit
+  misses by ×4.79 (leave-one-out) and ×7.15 (walk-forward), and the board's
+  hero card leads with the walk-forward number.
 - **Launch odds:** a logistic fit (IRLS) over 442 peers — every protocol the
   ranking rule treats as a potential launcher of its own token — keeping only
-  size and tokenless age. Brier 0.225 ten-fold and 0.276 walk-forward,
-  against base-rate 0.247 / 0.303.
-- **Implied value** = value-if-it-launches × odds. Each row also carries a
-  P25–P75 band from the value model's held-out residuals (51% of real caps
-  landed inside, against a 50% nominal), a rank range from 24 seeded refits
-  of both models, and a **dual ranking**: every row shows its value rank
-  (by value-if-it-launches alone) beside its implied rank, so the rows the
-  odds discount pushed down — big but unlikely launchers — are visible at a
-  glance, and the page recomputes both orderings as an integrity check.
-- **Terms earn their place:** category offsets, chain count, 7-day growth,
-  tokenless age (value) and a placebo built from the slug were each
-  ablation-tested two ways — leave-one-out or ten-fold, and walk-forward.
-  A term joins only when it lowers the held-out error in both; the rejected
-  terms are printed in the dashboard's evidence panel, not hidden.
+  size and tokenless age (7-day growth, chain count and the category token
+  share were each re-screened in round 6 and rejected on the double test).
+  Brier 0.225 ten-fold and 0.276 walk-forward, against base-rate
+  0.247 / 0.303. The live odds are isotonic-calibrated on the ten-fold
+  out-of-fold predictions, because that calibrator lowered the out-of-fold
+  Brier (0.2245 → 0.2134); Platt scaling (0.2247) did not and is printed
+  unused. The Model view tab shows the calibration bins and the record
+  behind the odds by tokenless age (record rate 31% at 0–1y rising to
+  86% at 3y+).
+- **Implied value** = value-if-it-launches × odds. Each row also carries
+  two bands from the value model's held-out residuals — P25–P75 (51% LOO /
+  40% WF of real caps landed inside, against a 50% nominal) and P10–P90
+  (82% / 67%, against an 80% nominal) — a rank range from 100 seeded
+  refits of both models, and a **dual ranking**: every row shows its value
+  rank beside its implied rank, and the page recomputes both orderings as
+  an integrity check. Sign-hold rates from the same 100 refits are printed
+  in the evidence panel (value slope 100%, odds terms 100%).
+- **Terms earn their place:** every candidate (category offsets and ridge
+  strengths, Huber robust regression, a two-segment slope, chain count,
+  7-day growth, tokenless age, category token share, a placebo built from
+  the slug) was ablation-tested two ways — leave-one-out or ten-fold, and
+  walk-forward. A term joins only when it lowers the held-out error in
+  both; the rejected terms are printed in the dashboard's evidence panel,
+  not hidden.
 - **Verdicts are costed:** expected drop (odds × value-if × a 2 ppm drop
   share) minus fees minus the deposit's T-bill yield, per row, with a farm
-  sandbox on the page that recomputes every verdict under your own plan.
+  sandbox on the page that recomputes every verdict under your own plan,
+  and a verdict filter plus a net-per-hour sort. Each protocol's detail
+  view adds its nearest priced peers and a net-by-scenario matrix
+  (drop share × deposit, the standard plan highlighted, with an exit rule).
 - **Full-universe accounting:** all 758 snapshot protocols sit in exactly
-  one lane on the board view, and the never-ranked giants are named with
-  their TVLs.
+  one lane on the board view — a stacked bar with an exact reconciliation
+  line (758 = 198 ranked + 416 already record a token + 144 filtered
+  products) — and the never-ranked giants are named with their TVLs.
 
 ## Run it
 
@@ -91,4 +108,4 @@ byte-identical output and reaches no network.
 - `lib/model.ts` — the two fitted models (OLS size curve, IRLS logistic odds), the ablation and validation machinery, the lane accounting, the farm-plan derivation and the board checks.
 - `vendor/makefun-board.ts` — make.fun's dossier library, copied byte for byte from the kit.
 - `dashboard/` — `index.html`, `app.css`, `app.js`: the static page, no framework, no network.
-- `screenshots/` — the board, a protocol's detail view and a filtered view.
+- `screenshots/` — the board, the model view (size curve + odds calibration), and the evidence panel with the farm sandbox.
