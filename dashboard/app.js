@@ -307,6 +307,7 @@ add(cov, evTable(['Band', 'Nominal', 'LOO', 'Walk-forward'], [
 ['P10–P90 ×' + V.band10_lo.toFixed(2) + '–×' + V.band10_hi.toFixed(2), '80%', Math.round(V.coverage10 * 100) + '%', Math.round(V.coverage10_wf * 100) + '%']
 ]));
 add(cov, para('evnote', 'Bands are now set from the walk-forward residuals (conformal-style), not leave-one-out: WF is the calibration target, LOO is printed beside it so neither can be cherry-picked.'));
+add(cov, para('evnote', 'Read the width with its coverage: WF P25–P75 ×' + V.band_lo.toFixed(2) + '–×' + V.band_hi.toFixed(2) + ' · coverage ' + Math.round(V.coverage_wf * 100) + '% (target 50%); WF P10–P90 ×' + V.band10_lo.toFixed(2) + '–×' + V.band10_hi.toFixed(2) + ' · coverage ' + Math.round(V.coverage10_wf * 100) + '% (target 80%). Calibrated on leave-one-out residuals instead, the P10–P90 would read ×' + V.band10_loo_lo.toFixed(2) + '–×' + V.band10_loo_hi.toFixed(2) + ' — narrower, and it covered only ' + Math.round(V.cov10_loo_wf * 100) + '% of walk-forward caps.'));
 add(grid, cov);
 var r3 = V.ridge3;
 var rb = el('div', { class: 'evbox' });
@@ -316,8 +317,11 @@ add(rb, evTable(['Offsets', 'LOO ×', 'WF ×'], [
 ['33 categories, λ=16', '×' + r3.cat[0].toFixed(2), '×' + r3.cat[1].toFixed(2)],
 [r3.sectors + ' macro sectors, λ=' + r3.macro_lam, '×' + r3.macro[0].toFixed(2), '×' + r3.macro[1].toFixed(2)]
 ]));
-var lift = (r3.none[1] - r3.macro[1]) / r3.none[1] * 100;
-add(rb, para('evnote', (r3.adopted === 'macro' ? 'Adopted: the macro-sector ridge — it beats the incumbent on both tests at every λ in {16, 32, 64, 128}; λ=' + r3.macro_lam + ' is best on walk-forward.' : 'Adopted: ' + (r3.adopted === 'category' ? 'the 33-category ridge; the macro variant did not beat it on both tests.' : 'no offsets.')) + ' The ≥2% WF lift gate suggested for categorical expansions is NOT met (macro lift over no offsets: ' + lift.toFixed(1) + '%); the house double-pass rule governs instead.'));
+var G = r3.gate;
+var rkTxt = G.rk.map(function (v) { return (v > 0 ? '+' : '') + (v * 100).toFixed(1) + '%'; }).join(' / ');
+var part = function (b) { return b ? 'met' : 'NOT met'; };
+add(rb, para('evnote', (r3.adopted === 'macro' ? 'Adopted: the macro-sector ridge — it beats the incumbent on both tests at every λ in {16, 32, 64, 128}; λ=' + r3.macro_lam + ' is best on walk-forward.' : 'Adopted: ' + (r3.adopted === 'category' ? 'the 33-category ridge; the macro variant did not beat it on both tests.' : 'no offsets.')) + (r3.adopted === 'macro' ? ' Promotion gate, four parts, on ' + G.folds + ' expanding-window folds vs ' + G.incumbent + ' (per-fold lifts ' + rkTxt + '): noise-scaled mean lift ' + (G.rbar * 100).toFixed(1) + '% vs the ' + (G.thr * 100).toFixed(1) + '% threshold — ' + part(G.parts[0]) + '; fold sign consistency ' + G.wins + '/' + G.folds + ', worst fold ' + (G.worst * 100).toFixed(1) + '% vs the -2.5% floor — ' + part(G.parts[1]) + '; LOO lift ' + (G.loo_lift * 100).toFixed(1) + '% — ' + part(G.parts[2]) + '; positive mean lift at ' + G.lam_pos + '/4 strengths — ' + part(G.parts[3]) + '. Verdict: ' + (G.passed ? 'all four parts met.' : 'not all four met — the ridge stands on the house double-pass rule, and the fold pattern is printed here, not hidden. (The flat ≥2% single-number lift is not met either: mean fold lift ' + (G.rbar * 100).toFixed(1) + '%.)') : '')));
+add(rb, para('evnote', 'Huber IRLS — alone, and over the macro offsets — improves walk-forward but regresses leave-one-out, so the double pass rejects both; their rows are in the value table.'));
 add(grid, rb);
 add(wrap, grid);
 var R = V.recency;
@@ -487,7 +491,7 @@ var fill = el('span', { class: 'impfill' });
 fill.style.width = Math.max(3, Math.round((r.imp / TOPIMP) * 100)) + '%';
 add(bar, fill);
 add(imp, bar);
-add(imp, el('span', { class: 'band', text: 'P25 ' + fmtUsd(r.blo) + ' – P75 ' + fmtUsd(r.bhi) }));
+add(imp, el('span', { class: 'band', text: 'P25 ' + fmtUsd(r.blo) + ' – P75 ' + fmtUsd(r.bhi) + ' · cov ' + Math.round(V.coverage_wf * 100) + '% WF' }));
 add(tr, imp);
 var vd = verdictOf(r);
 var vc = el('td', { class: 'num verdict' });
@@ -702,6 +706,21 @@ add(wrap, para('evnote', 'Value: ln cap = ' + V.a.toFixed(3) + ' + ' + V.b.toFix
 var cv = el('canvas', { class: 'scatter', width: 660, height: 300 });
 add(wrap, cv);
 add(wrap, para('evnote', 'Teal points: traded comparables (ln TVL, ln cap); gold line: the fitted curve; dashed: the P25–P75 band. WF miss ×' + V.wf_miss.toFixed(2) + ', LOO ×' + V.loo_miss.toFixed(2) + '.'));
+var strip = el('div', { class: 'bandstrip', 'aria-label': 'Prediction bands on a log scale' });
+var bpos = function (x) { return (Math.log10(x) + 2) / 4 * 100; };
+var bsO = el('div', { class: 'bs-outer' });
+bsO.style.left = bpos(V.band10_lo) + '%';
+bsO.style.width = (bpos(V.band10_hi) - bpos(V.band10_lo)) + '%';
+var bsI = el('div', { class: 'bs-inner' });
+bsI.style.left = bpos(V.band_lo) + '%';
+bsI.style.width = (bpos(V.band_hi) - bpos(V.band_lo)) + '%';
+var bsM = el('div', { class: 'bs-mark' });
+bsM.style.left = '50%';
+add(strip, bsO);
+add(strip, bsI);
+add(strip, bsM);
+add(strip, el('span', { class: 'bs-cap', text: 'P10–P90 ×' + V.band10_lo.toFixed(2) + '–×' + V.band10_hi.toFixed(2) + ' · coverage ' + Math.round(V.coverage10_wf * 100) + '% WF (target 80%), log scale — white tick: the point estimate (×1); gold: P25–P75 (coverage ' + Math.round(V.coverage_wf * 100) + '% WF, target 50%)' }));
+add(wrap, strip);
 drawScatter(cv, null);
 var grid = el('div', { class: 'evgrid' });
 var cb = el('div', { class: 'evbox' });
