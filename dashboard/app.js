@@ -1,24 +1,20 @@
-// Token Radar's dashboard, radar-3. It reads window.RADAR (written beside dashboard/
-// by main.ts) and renders the ranked board, a filterable table, a per-protocol detail
-// view, the live-token view and the method. No network: every byte is in data.js.
-//
-// Two fitted models price the board: a size curve for value-if-it-launches and a
-// logistic launch-odds model. The page recomputes every row's implied value from
-// the fitted coefficients and checks the number board.json carries, recomputes the
-// board checksum, and re-derives every verdict under the farm sandbox's plan, so
-// the page's code and the board's data are visibly the same arithmetic. The farm
-// plan is the same derivation main.ts writes to board.json. No name is special-cased.
+// Token Radar's dashboard. Reads window.RADAR (written beside dashboard/ by
+// main.ts); no network, every byte is in data.js. The page recomputes each
+// row's implied value from the fitted coefficients, checks it against
+// board.json, recomputes the checksum and re-derives every verdict, so the
+// page's code and the board's data are visibly the same arithmetic.
 (function () {
   'use strict';
 
   var D = window.RADAR;
   if (!D) return;
   var V = D.value, O = D.odds, PLAN = D.plan;
-  // Rows are positional: [rank, rank_lo, rank_hi, slug, name, category, chains, tvl,
-  // change_7d, age_days, implied, value_if, odds, band_lo, band_hi, tier, net,
-  // net_per_hour, gas_usd, capital_usd]. Live: [slug, name, category, chains, tvl, mcap, change_7d].
+  // Rows are positional: [rank, rank_lo, rank_hi, slug, name, category, chains,
+  // tvl, change_7d, age_days, implied, value_if, odds, band_lo, band_hi, tier,
+  // net, net_per_hour, gas_usd, capital_usd, value_rank]. Live rows: [slug,
+  // name, category, chains, tvl, mcap, change_7d].
   var ROWS = D.rows.map(function (r) {
-    return { rank: r[0], lo: r[1], hi: r[2], slug: r[3], name: r[4], category: r[5], chains: r[6], tvl: r[7], chg: r[8], age: r[9], imp: r[10], vif: r[11], odds: r[12], blo: r[13], bhi: r[14], tier: r[15], net: r[16], nhr: r[17], gas: r[18], cap: r[19] };
+    return { rank: r[0], lo: r[1], hi: r[2], slug: r[3], name: r[4], category: r[5], chains: r[6], tvl: r[7], chg: r[8], age: r[9], imp: r[10], vif: r[11], odds: r[12], blo: r[13], bhi: r[14], tier: r[15], net: r[16], nhr: r[17], gas: r[18], cap: r[19], vr: r[20] };
   });
   var LIVE = D.live.map(function (r) {
     return { slug: r[0], name: r[1], category: r[2], chains: r[3], tvl: r[4], mcap: r[5], chg: r[6] };
@@ -48,7 +44,6 @@
     if (days >= 365) return (days / 365).toFixed(1) + 'y';
     return Math.max(0, Math.round(days)) + 'd';
   }
-  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function medianOf(values) {
     if (!values.length) return 0;
     var s = values.slice().sort(function (a, b) { return a - b; });
@@ -56,7 +51,7 @@
     return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
   }
 
-  // The fitted models, recomputed in the page from the coefficients data.js carries.
+  // The fitted models, recomputed in the page from data.js's coefficients:
   function vifOf(r) { return Math.exp(V.a + V.b * Math.log(Math.max(1, r.tvl))); }
   function oddsOf(r) {
     var z = O.coefs[0], age = r.age === null || r.age === undefined ? 365 : r.age;
@@ -72,8 +67,7 @@
   }
   function impliedOf(r) { return Math.max(1, Math.round(vifOf(r) * oddsOf(r))); }
 
-  // The costed verdict. Standard plan: the farm plan's own capital and hold.
-  // Sandbox plan (state.plan): one deposit, drop share and hold for every row.
+  // The costed verdict: standard plan, or the sandbox plan (state.plan).
   function holdDays(age) {
     if (age === null || age === undefined) return 30;
     if (age < 180) return 60;
@@ -132,7 +126,6 @@
       Object.keys(attrs).forEach(function (k) {
         if (k === 'class') node.className = attrs[k];
         else if (k === 'text') node.textContent = attrs[k];
-        else if (k === 'html') node.innerHTML = attrs[k];
         else if (k.slice(0, 2) === 'on') node.addEventListener(k.slice(2), attrs[k]);
         else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, attrs[k]);
       });
@@ -141,38 +134,46 @@
       var child = arguments[i];
       if (child === null || child === undefined) continue;
       if (Array.isArray(child)) child.forEach(function (c) { if (c) node.appendChild(c); });
-      else if (typeof child === 'string') node.appendChild(document.createTextNode(child));
+      else if (typeof child === 'string') node.appendChild(txt(child));
       else node.appendChild(child);
     }
     return node;
   }
 
+  function txt(s) { return document.createTextNode(s); }
+
+  // Shared building blocks: fact chip, hero stat, signed dollars, select.
+  function factEl(b, rest, cls) { return el('span', { class: cls || 'fact' }, el('b', { text: b }), rest); }
+  function cellEl(v, k, cls) { return el('div', { class: 'cell' }, el('span', { class: 'v' + (cls ? ' ' + cls : ''), text: v }), el('span', { class: 'k', text: k })); }
+  function statEl(num, lbl) { return el('div', { class: 'stat' }, el('span', { class: 'num', text: num }), el('span', { class: 'lbl', text: lbl })); }
+  function fmtSigned(n) { return (n < 0 ? '−' : '+') + fmtUsd(Math.abs(n)); }
+  function tdNum(text, cls) { return el('td', { class: 'num' + (cls ? ' ' + cls : ''), text: text }); }
+  function mkSelect(label, options, value, onchange) {
+    var s = el('select', { 'aria-label': label });
+    options.forEach(function (o) { s.appendChild(el('option', { value: o[0], text: o[1] })); });
+    s.value = value;
+    s.addEventListener('change', function () { onchange(s.value); });
+    return s;
+  }
+
+  // The URL hash mirrors the view state: [hash key, state field, default].
+  var HMAP = [['q', 'q', ''], ['p', 'selected', null], ['category', 'category', 'all'], ['chain', 'chain', 'all'], ['tab', 'tab', 'pre-token'], ['sort', 'sort', 'implied']];
   function readHash() {
     var hash = window.location.hash.replace(/^#/, '');
     if (!hash) return;
     var params = new URLSearchParams(hash);
-    if (params.get('q')) state.q = params.get('q');
-    if (params.get('p')) state.selected = params.get('p');
-    if (params.get('category')) state.category = params.get('category');
-    if (params.get('chain')) state.chain = params.get('chain');
+    HMAP.forEach(function (m) { if (params.get(m[0])) state[m[1]] = params.get(m[0]); });
     if (params.get('watchlist')) state.watchlist = params.get('watchlist') === '1';
-    if (params.get('tab')) state.tab = params.get('tab');
-    if (params.get('sort')) state.sort = params.get('sort');
   }
   function writeHash() {
     var params = new URLSearchParams();
-    if (state.q) params.set('q', state.q);
-    if (state.selected) params.set('p', state.selected);
-    if (state.category !== 'all') params.set('category', state.category);
-    if (state.chain !== 'all') params.set('chain', state.chain);
+    HMAP.forEach(function (m) { if (state[m[1]] && state[m[1]] !== m[2]) params.set(m[0], state[m[1]]); });
     if (state.watchlist) params.set('watchlist', '1');
-    if (state.tab !== 'pre-token') params.set('tab', state.tab);
-    if (state.sort !== 'implied') params.set('sort', state.sort);
     var h = params.toString();
     if (('' + window.location.hash).replace(/^#/, '') !== h) history.replaceState(null, '', h ? '#' + h : window.location.pathname + window.location.search);
   }
 
-  // Integrity, recomputed in this page from the rows and coefficients it was given.
+  // Integrity, recomputed in this page from the rows and coefficients given.
   function fnv(s) {
     var h = 0x811c9dc5;
     for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
@@ -190,10 +191,12 @@
     var wl = (D.watchlist || []).filter(function (s) { return slugs[s]; }).length;
     var laneSum = D.lanes.reduce(function (a, l) { return a + l.count; }, 0);
     var placeboOut = V.terms.concat(O.terms).filter(function (t) { return t.name.indexOf('placebo') === 0; }).every(function (t) { return !t.kept; });
+    var vrOk = ROWS.slice().sort(function (a, b) { return b.vif - a.vif || (a.slug < b.slug ? -1 : 1); }).every(function (r, i) { return r.vr === i + 1; });
     return [
       [recomp, 'table = fitted models, recomputed in this page'],
       [fnv(ROWS.map(function (r) { return r.rank + ':' + r.slug + ':' + r.imp; }).join('|')) === D.checksum, 'checksum ' + D.checksum + ' matches'],
       [ranks, 'ranks 1–' + ROWS.length + ' in order'],
+      [vrOk, 'value ranks match the if-it-launches order, recomputed in this page'],
       [mono, 'implied never rises with rank'],
       [sum === D.total_implied, 'row values sum to the board total ' + fmtUsd(D.total_implied)],
       [wl === D.watchlist_size, 'watchlist ' + wl + '/' + D.watchlist_size],
@@ -208,19 +211,19 @@
     header.appendChild(el('p', { class: 'eyebrow', text: 'Token Radar · ' + D.model_version + ' · snapshot ' + D.as_of }));
     header.appendChild(el('h1', { text: 'Which pre-token protocol is worth farming next?' }));
     var lede = el('p', { class: 'lede' });
-    lede.appendChild(document.createTextNode('A radar over '));
+    lede.appendChild(txt('A radar over '));
     lede.appendChild(el('b', { text: D.board_size + ' protocols' }));
-    lede.appendChild(document.createTextNode(' that record no token yet, ranked by implied launch value: what a launch would be worth on the fitted size curve, times the fitted odds that a protocol like it records a token at all. Every term in both models earned its place in two held-out tests, and the rejected terms are printed below. Click any row for the derivation and the farm plan.'));
+    lede.appendChild(txt(' that record no token yet, ranked by implied launch value: what a launch would be worth on the fitted size curve, times the fitted odds that a protocol like it records a token at all. Every term in both models earned its place in two held-out tests, and the rejected terms are printed below. Click any row for the derivation and the farm plan.'));
     header.appendChild(lede);
     if (state.selected) return header;
     var stats = el('div', { class: 'stats' });
     var top = ROWS[0];
-    stats.appendChild(el('div', { class: 'stat' }, el('span', { class: 'num', text: '' + D.board_size }), el('span', { class: 'lbl', text: 'protocols ranked' })));
-    stats.appendChild(el('div', { class: 'stat' }, el('span', { class: 'num', text: '×' + V.loo_miss.toFixed(2) }), el('span', { class: 'lbl', text: 'value miss, held out (flat multiple ×' + V.flat_loo.toFixed(2) + ')' })));
-    stats.appendChild(el('div', { class: 'stat' }, el('span', { class: 'num', text: O.brier_10f.toFixed(3) }), el('span', { class: 'lbl', text: 'odds Brier, 10-fold (base rate ' + O.base_10f.toFixed(3) + ')' })));
-    stats.appendChild(el('div', { class: 'stat' }, el('span', { class: 'num', text: Math.round(V.coverage * 100) + '%' }), el('span', { class: 'lbl', text: 'of real caps inside the printed P25–P75 (nominal 50%)' })));
-    stats.appendChild(el('div', { class: 'stat' }, el('span', { class: 'num', text: top ? fmtUsd(top.imp) : 'n/a' }), el('span', { class: 'lbl', text: 'top implied value' })));
-    stats.appendChild(el('div', { class: 'stat' }, el('span', { class: 'num', text: D.watchlist_size + ' / ' + D.watchlist_size }), el('span', { class: 'lbl', text: 'watchlist covered' })));
+    stats.appendChild(statEl('' + D.board_size, 'protocols ranked'));
+    stats.appendChild(statEl('×' + V.loo_miss.toFixed(2), 'value miss, held out (flat multiple ×' + V.flat_loo.toFixed(2) + ')'));
+    stats.appendChild(statEl(O.brier_10f.toFixed(3), 'odds Brier, 10-fold (base rate ' + O.base_10f.toFixed(3) + ')'));
+    stats.appendChild(statEl(Math.round(V.coverage * 100) + '%', 'of real caps inside the printed P25–P75 (nominal 50%)'));
+    stats.appendChild(statEl(top ? fmtUsd(top.imp) : 'n/a', 'top implied value'));
+    stats.appendChild(statEl(D.watchlist_size + ' / ' + D.watchlist_size, 'watchlist covered'));
     header.appendChild(stats);
     return header;
   }
@@ -233,9 +236,9 @@
     }).join('');
     var f = el('p', { class: 'formula' });
     f.appendChild(el('b', { text: 'ln cap if it launches = ' + V.a.toFixed(3) + ' + ' + V.b.toFixed(3) + ' · ln TVL' }));
-    f.appendChild(document.createTextNode(' — fitted on ' + V.n + ' traded tokens · '));
+    f.appendChild(txt(' — fitted on ' + V.n + ' traded tokens · '));
     f.appendChild(el('b', { text: 'odds = σ(' + O.coefs[0].toFixed(2) + parts + ')' }));
-    f.appendChild(document.createTextNode(' — fitted on ' + O.n + ' peers, ' + O.launched + ' of whom record a token · '));
+    f.appendChild(txt(' — fitted on ' + O.n + ' peers, ' + O.launched + ' of whom record a token · '));
     f.appendChild(el('b', { text: 'implied = value-if-launches × odds' }));
     return f;
   }
@@ -247,10 +250,7 @@
       line.appendChild(el('span', { class: 'fact', title: l.reason }, el('b', { text: '' + l.count }), ' ' + l.label.toLowerCase()));
     });
     wrap.appendChild(line);
-    var g = el('p', { class: 'giants' });
-    g.appendChild(document.createTextNode('Never ranked, named: '));
-    g.appendChild(document.createTextNode(D.giants.map(function (x) { return x.name + ' ' + fmtUsd(x.tvl_usd) + ' (' + x.lane.toLowerCase() + ')'; }).join(' · ')));
-    g.appendChild(document.createTextNode(' — every one of the ' + D.universe + ' snapshot protocols sits in exactly one lane above; hover a lane for its rule.'));
+    var g = el('p', { class: 'giants', text: 'Never ranked, named: ' + D.giants.map(function (x) { return x.name + ' ' + fmtUsd(x.tvl_usd) + ' (' + x.lane.toLowerCase() + ')'; }).join(' · ') + ' — every one of the ' + D.universe + ' snapshot protocols sits in exactly one lane above; hover a lane for its rule.' });
     wrap.appendChild(g);
     return wrap;
   }
@@ -288,20 +288,19 @@
     wrap.appendChild(el('h2', { text: 'Evidence — every term had to earn its place twice' }));
     wrap.appendChild(el('p', { class: 'evnote', text: 'A candidate term joins a model only when it lowers the held-out error in BOTH tests: leave-one-out or ten-fold, and a walk-forward fit on earlier-listed protocols tested on later ones. One pass is not enough — that is why growth, chain count and category sit in the rejected rows of both tables.' }));
     var grid = el('div', { class: 'evgrid' });
-    grid.appendChild(termTable('Value model — miss multiple, lower is better', V.terms, 'Leave-one-out ×', 'Walk-forward ×', 'ln TVL only', '×' + V.loo_miss.toFixed(2), '×' + V.wf_miss.toFixed(2)));
+    grid.appendChild(termTable('Value model — miss multiple, lower is better', V.terms, 'Leave-one-out ×', 'Walk-forward ×', 'ln TVL only', '×' + V.recency.base_loo.toFixed(2), '×' + V.recency.base_wf.toFixed(2)));
     grid.appendChild(termTable('Odds model — Brier score, lower is better', O.terms, 'Ten-fold', 'Walk-forward', O.kept.join(' + ') || 'base rate only', O.brier_10f.toFixed(3), O.brier_wf.toFixed(3)));
     wrap.appendChild(grid);
-    var foot = el('p', { class: 'evnote' });
-    foot.appendChild(document.createTextNode('Baselines: the flat median multiple the old model used misses by ×' + V.flat_loo.toFixed(2) + ' leave-one-out and ×' + V.flat_wf.toFixed(2) + ' walk-forward; the odds base rate scores ' + O.base_10f.toFixed(3) + ' ten-fold and ' + O.base_wf.toFixed(3) + ' walk-forward. Band honesty: ' + Math.round(V.coverage * 100) + '% of traded caps fell inside the printed P25–P75 band (×' + V.band_lo.toFixed(2) + ' to ×' + V.band_hi.toFixed(2) + '), against a 50% nominal. Rank ranges come from ' + PLAN.refits + ' seeded refits of both models.'));
+    var R = V.recency;
+    var foot = el('p', { class: 'evnote', text: 'Baselines: the flat median multiple the old model used misses by ×' + V.flat_loo.toFixed(2) + ' leave-one-out and ×' + V.flat_wf.toFixed(2) + ' walk-forward; the odds base rate scores ' + O.base_10f.toFixed(3) + ' ten-fold and ' + O.base_wf.toFixed(3) + ' walk-forward. Band honesty: ' + Math.round(V.coverage * 100) + '% of traded caps fell inside the printed P25–P75 band (×' + V.band_lo.toFixed(2) + ' to ×' + V.band_hi.toFixed(2) + '), against a 50% nominal. Rank ranges come from ' + PLAN.refits + ' seeded refits of both models. Recency experiment: a time-decay weighted refit of the value model (weights halving every ' + R.half_life_months + ' months of listing age, the half-life fixed in advance and never tuned on the test folds; fold weights taken at each fold\u2019s cut point) scored walk-forward ×' + R.wf_miss.toFixed(2) + ' against the unweighted ×' + R.base_wf.toFixed(2) + ', and leave-one-out ×' + R.loo_miss.toFixed(2) + ' against ×' + R.base_loo.toFixed(2) + ' — ' + (R.kept ? 'adopted: the board above is priced by the weighted fit.' : 'not adopted: the board above keeps the unweighted fit.') });
     wrap.appendChild(foot);
     return wrap;
   }
 
   function renderOverview() {
     var wrap = el('section', { class: 'overview', 'aria-label': 'Board overview' });
-    var total = 0, growers = 0, catSum = {};
+    var growers = 0, catSum = {};
     ROWS.forEach(function (r) {
-      total += r.imp;
       if (r.chg !== null && r.chg > 0) growers++;
       var c = r.category || 'Uncategorised';
       catSum[c] = (catSum[c] || 0) + r.imp;
@@ -311,12 +310,12 @@
     var topCat = Object.keys(catSum).sort(function (a, b) { return catSum[b] - catSum[a]; })[0];
     var farm = ROWS.filter(function (r) { return verdictOf(r).tier === 'FARM'; }).length;
     var facts = el('div', { class: 'facts' });
-    facts.appendChild(el('span', { class: 'fact' }, el('b', { text: fmtUsd(total) }), ' total implied value across the board'));
-    facts.appendChild(el('span', { class: 'fact' }, el('b', { text: fmtUsd(median) }), ' median protocol'));
-    facts.appendChild(el('span', { class: 'fact' }, el('b', { text: growers + ' of ' + ROWS.length }), ' growing over 7 days'));
-    facts.appendChild(el('span', { class: 'fact' }, el('b', { text: '' + farm }), ' verdicts of FARM under the standard plan'));
-    facts.appendChild(el('span', { class: 'fact' }, el('b', { text: topCat || 'n/a' }), ' largest category by implied value (' + fmtUsd(catSum[topCat] || 0) + ')'));
-    facts.appendChild(el('span', { class: 'fact' }, el('b', { text: D.as_of }), ' sealed snapshot date — no live prices'));
+    facts.appendChild(factEl(fmtUsd(D.total_implied), ' total implied value across the board'));
+    facts.appendChild(factEl(fmtUsd(median), ' median protocol'));
+    facts.appendChild(factEl(growers + ' of ' + ROWS.length, ' growing over 7 days'));
+    facts.appendChild(factEl('' + farm, ' verdicts of FARM under the standard plan'));
+    facts.appendChild(factEl(topCat || 'n/a', ' largest category by implied value (' + fmtUsd(catSum[topCat] || 0) + ')'));
+    facts.appendChild(factEl(D.as_of, ' sealed snapshot date — no live prices'));
     wrap.appendChild(facts);
     var chart = el('div', { class: 'chart' });
     chart.appendChild(el('h2', { text: 'Top 10 by implied value' }));
@@ -348,7 +347,7 @@
     box.appendChild(el('span', { class: 'sbtitle', text: 'Farm sandbox — verdicts recompute as you slide:' }));
     function slider(label, min, max, step, val, fmt, oninput) {
       var lab = el('label', { class: 'sb' });
-      lab.appendChild(document.createTextNode(label + ' '));
+      lab.appendChild(txt(label + ' '));
       var input = el('input', { type: 'range', min: min, max: max, step: step, value: val, 'aria-label': label });
       var out = el('b', { text: fmt(val) });
       input.addEventListener('input', function () { out.textContent = fmt(+input.value); oninput(+input.value); renderTable(); });
@@ -386,28 +385,15 @@
     var search = el('input', { type: 'search', placeholder: 'Search name or slug…', value: state.q, 'aria-label': 'Search protocols' });
     search.addEventListener('input', function () { state.q = search.value; state.page = 1; writeHash(); renderTable(); });
     bar.appendChild(search);
-    var cat = el('select', { 'aria-label': 'Category' });
-    cat.appendChild(el('option', { value: 'all', text: 'All categories' }));
-    cats.forEach(function (c) { cat.appendChild(el('option', { value: c, text: c })); });
-    cat.value = state.category;
-    cat.addEventListener('change', function () { state.category = cat.value; state.page = 1; writeHash(); renderTable(); });
+    var cat = mkSelect('Category', [['all', 'All categories']].concat(cats.map(function (c) { return [c, c]; })), state.category, function (v) { state.category = v; state.page = 1; writeHash(); renderTable(); });
     bar.appendChild(el('label', {}, 'Category ', cat));
-    var ch = el('select', { 'aria-label': 'Chain' });
-    ch.appendChild(el('option', { value: 'all', text: 'All chains' }));
-    chains.forEach(function (c) { ch.appendChild(el('option', { value: c, text: c })); });
-    ch.value = state.chain;
-    ch.addEventListener('change', function () { state.chain = ch.value; state.page = 1; writeHash(); renderTable(); });
+    var ch = mkSelect('Chain', [['all', 'All chains']].concat(chains.map(function (c) { return [c, c]; })), state.chain, function (v) { state.chain = v; state.page = 1; writeHash(); renderTable(); });
     bar.appendChild(el('label', {}, 'Chain ', ch));
     var wl = el('input', { type: 'checkbox', id: 'wl' });
     wl.checked = state.watchlist;
     wl.addEventListener('change', function () { state.watchlist = wl.checked; state.page = 1; writeHash(); renderTable(); });
     bar.appendChild(el('label', { 'for': 'wl' }, wl, ' Watchlist only'));
-    var sort = el('select', { 'aria-label': 'Sort by' });
-    [['implied', 'Sort: implied value'], ['tvl', 'Sort: TVL'], ['change', 'Sort: 7-day change'], ['age', 'Sort: age'], ['odds', 'Sort: odds'], ['vif', 'Sort: value if launches'], ['net', 'Sort: verdict net $'], ['rank', 'Sort: rank']].forEach(function (s) {
-      sort.appendChild(el('option', { value: s[0], text: s[1] }));
-    });
-    sort.value = state.sort;
-    sort.addEventListener('change', function () { state.sort = sort.value; state.page = 1; writeHash(); renderTable(); });
+    var sort = mkSelect('Sort by', [['implied', 'Sort: implied value'], ['tvl', 'Sort: TVL'], ['change', 'Sort: 7-day change'], ['age', 'Sort: age'], ['odds', 'Sort: odds'], ['vif', 'Sort: value if launches'], ['net', 'Sort: verdict net $'], ['rank', 'Sort: rank']], state.sort, function (v) { state.sort = v; state.page = 1; writeHash(); renderTable(); });
     bar.appendChild(sort);
     bar.appendChild(el('span', { class: 'count', id: 'rowcount' }));
     return bar;
@@ -434,19 +420,18 @@
       if (q && (r.name.toLowerCase().indexOf(q) < 0 && r.slug.toLowerCase().indexOf(q) < 0)) return false;
       return true;
     });
-    var key = state.sort, dir = state.dir;
-    rows.sort(function (a, b) {
-      var va, vb;
-      if (key === 'tvl') { va = a.tvl; vb = b.tvl; }
-      else if (key === 'change') { va = a.chg === null ? -Infinity : a.chg; vb = b.chg === null ? -Infinity : b.chg; }
-      else if (key === 'age') { va = a.age === null ? -1 : a.age; vb = b.age === null ? -1 : b.age; }
-      else if (key === 'odds') { va = a.odds; vb = b.odds; }
-      else if (key === 'vif') { va = a.vif; vb = b.vif; }
-      else if (key === 'net') { va = verdictOf(a).net; vb = verdictOf(b).net; }
-      else if (key === 'rank') { va = a.rank; vb = b.rank; }
-      else { va = a.imp; vb = b.imp; }
-      return (va - vb) * dir || (a.rank - b.rank);
-    });
+    var KEYS = {
+      tvl: function (r) { return r.tvl; },
+      change: function (r) { return r.chg === null ? -Infinity : r.chg; },
+      age: function (r) { return r.age === null ? -1 : r.age; },
+      odds: function (r) { return r.odds; },
+      vif: function (r) { return r.vif; },
+      net: function (r) { return verdictOf(r).net; },
+      rank: function (r) { return r.rank; },
+      implied: function (r) { return r.imp; }
+    };
+    var f = KEYS[state.sort] || KEYS.implied, dir = state.dir;
+    rows.sort(function (a, b) { return (f(a) - f(b)) * dir || (a.rank - b.rank); });
     return rows;
   }
 
@@ -454,8 +439,9 @@
     var tr = el('tr', { onclick: function () { state.selected = r.slug; writeHash(); render(); } });
     if (state.selected === r.slug) tr.className = 'selected';
     var rk = el('td', { class: 'rank num' });
-    rk.appendChild(document.createTextNode('' + r.rank));
+    rk.appendChild(txt('' + r.rank));
     rk.appendChild(el('span', { class: 'range', text: r.lo === r.hi ? 'refit range ' + r.lo : 'refits ' + r.lo + '–' + r.hi }));
+    rk.appendChild(el('span', { class: 'dual', text: 'value #' + r.vr + ' → implied #' + r.rank }));
     tr.appendChild(rk);
     var name = el('td', { class: 'name' });
     name.appendChild(el('b', { text: r.name }));
@@ -463,11 +449,11 @@
     if (WATCH[r.slug]) name.appendChild(el('span', { class: 'tag', text: 'WATCHLIST' }));
     tr.appendChild(name);
     tr.appendChild(el('td', { text: r.category || '—' }));
-    tr.appendChild(el('td', { class: 'num', text: fmtUsd(r.tvl) }));
-    tr.appendChild(el('td', { class: 'num ' + (r.chg === null ? '' : r.chg >= 0 ? 'up' : 'down'), text: fmtPct(r.chg) }));
-    tr.appendChild(el('td', { class: 'num', text: fmtAge(r.age) }));
-    tr.appendChild(el('td', { class: 'num', text: Math.round(r.odds * 100) + '%' }));
-    tr.appendChild(el('td', { class: 'num', text: fmtUsd(r.vif) }));
+    tr.appendChild(tdNum(fmtUsd(r.tvl)));
+    tr.appendChild(tdNum(fmtPct(r.chg), r.chg === null ? '' : r.chg >= 0 ? 'up' : 'down'));
+    tr.appendChild(tdNum(fmtAge(r.age)));
+    tr.appendChild(tdNum(Math.round(r.odds * 100) + '%'));
+    tr.appendChild(tdNum(fmtUsd(r.vif)));
     var imp = el('td', { class: 'num implied' });
     imp.appendChild(el('span', { text: fmtUsd(r.imp) }));
     var topImp = ROWS.length ? ROWS[0].imp : 1;
@@ -481,12 +467,12 @@
     var vd = verdictOf(r);
     var vc = el('td', { class: 'num verdict' });
     vc.appendChild(el('span', { class: 'vtier t-' + vd.tier, text: vd.tier }));
-    vc.appendChild(el('span', { class: 'vnet', text: (vd.net < 0 ? '−' : '+') + fmtUsd(Math.abs(vd.net)).slice(0) }));
+    vc.appendChild(el('span', { class: 'vnet', text: fmtSigned(vd.net) }));
     tr.appendChild(vc);
-    tr.appendChild(el('td', { class: 'num', text: (vd.nhr < 0 ? '−$' : '$') + Math.abs(vd.nhr).toFixed(2) + '/h' }));
+    tr.appendChild(tdNum((vd.nhr < 0 ? '−$' : '$') + Math.abs(vd.nhr).toFixed(2) + '/h'));
     if (CATCTX) {
       var rel = CATCTX.medianImplied > 0 ? r.imp / CATCTX.medianImplied : 0;
-      tr.appendChild(el('td', { class: 'num', text: '×' + rel.toFixed(2) }));
+      tr.appendChild(tdNum('×' + rel.toFixed(2)));
     }
     return tr;
   }
@@ -503,25 +489,26 @@
     CATCTX = state.category !== 'all' ? categoryContext(state.category) : null;
     if (CATCTX) {
       var bar = el('div', { class: 'catbar', 'aria-label': 'Category context' });
-      bar.appendChild(el('span', { class: 'fact' }, el('b', { text: state.category }), ' category context'));
-      bar.appendChild(el('span', { class: 'fact' }, el('b', { text: '' + CATCTX.count }), ' protocols in this category'));
-      bar.appendChild(el('span', { class: 'fact' }, el('b', { text: fmtUsd(CATCTX.medianImplied) }), ' median implied value'));
-      bar.appendChild(el('span', { class: 'fact' }, el('b', { text: Math.round(CATCTX.medianOdds * 100) + '%' }), ' median launch odds'));
-      bar.appendChild(el('span', { class: 'fact' }, el('b', { text: fmtUsd(CATCTX.medianVif) }), ' median value if it launches'));
-      bar.appendChild(el('span', { class: 'fact' }, el('b', { text: '#' + CATCTX.top.rank + ' ' + CATCTX.top.name }), ' category leader at ' + fmtUsd(CATCTX.top.imp)));
+      bar.appendChild(factEl(state.category, ' category context'));
+      bar.appendChild(factEl('' + CATCTX.count, ' protocols in this category'));
+      bar.appendChild(factEl(fmtUsd(CATCTX.medianImplied), ' median implied value'));
+      bar.appendChild(factEl(Math.round(CATCTX.medianOdds * 100) + '%', ' median launch odds'));
+      bar.appendChild(factEl(fmtUsd(CATCTX.medianVif), ' median value if it launches'));
+      bar.appendChild(factEl('#' + CATCTX.top.rank + ' ' + CATCTX.top.name, ' category leader at ' + fmtUsd(CATCTX.top.imp)));
       bar.appendChild(el('span', { class: 'fact' }, 'Last column: each protocol\u2019s implied value against this category\u2019s median.'));
       wrap.appendChild(bar);
     }
     var table = el('table', { class: 'board' });
     var head = el('thead');
     var hr = el('tr');
-    var cols = [['rank', '#'], ['name', 'Protocol'], ['category', 'Category'], ['tvl', 'TVL'], ['change', '7d'], ['age', 'No-token age'], ['odds', 'Odds'], ['vif', 'If launches'], ['implied', 'Implied'], ['verdict', 'Verdict (net)'], ['net', 'Net/hr']];
-    if (CATCTX) cols.push(['rel', 'vs cat median']);
+    // Columns: [sort key, label, sortable]. All but name/category are numeric.
+    var cols = [['rank', '#', 1], ['name', 'Protocol', 0], ['category', 'Category', 0], ['tvl', 'TVL', 1], ['change', '7d', 1], ['age', 'No-token age', 1], ['odds', 'Odds', 1], ['vif', 'If launches', 1], ['implied', 'Implied', 1], ['verdict', 'Verdict (net)', 0], ['net', 'Net/hr', 1]];
+    if (CATCTX) cols.push(['rel', 'vs cat median', 0]);
     cols.forEach(function (c) {
       var th = el('th', { text: c[1] + (state.sort === c[0] ? (state.dir < 0 ? ' ↓' : ' ↑') : '') });
-      if (['tvl', 'change', 'age', 'odds', 'vif', 'implied', 'verdict', 'net', 'rank', 'rel'].indexOf(c[0]) >= 0) th.className = 'num';
+      if (c[0] !== 'name' && c[0] !== 'category') th.className = 'num';
       th.addEventListener('click', function () {
-        if (['rel', 'name', 'category', 'verdict'].indexOf(c[0]) >= 0) return;
+        if (!c[2]) return;
         if (state.sort === c[0]) state.dir = -state.dir;
         else { state.sort = c[0]; state.dir = -1; }
         state.page = 1; writeHash(); renderTable();
@@ -588,12 +575,12 @@
     var match = recomputed === row.imp;
     var vd = verdictOf(row);
     var grid = el('div', { class: 'modelgrid' });
-    grid.appendChild(el('div', { class: 'cell' }, el('span', { class: 'v gold', text: fmtUsd(row.imp) }), el('span', { class: 'k', text: 'implied value' + (match ? ' ✓ recomputed in this page' : ' (recomputed ' + fmtUsd(recomputed) + ')') })));
-    grid.appendChild(el('div', { class: 'cell' }, el('span', { class: 'v', text: fmtUsd(row.tvl) }), el('span', { class: 'k', text: 'TVL' })));
-    grid.appendChild(el('div', { class: 'cell' }, el('span', { class: 'v', text: fmtUsd(row.vif) }), el('span', { class: 'k', text: 'value if it launches (size curve: e^{' + V.a.toFixed(2) + ' + ' + V.b.toFixed(2) + '·ln TVL})' })));
-    grid.appendChild(el('div', { class: 'cell' }, el('span', { class: 'v', text: Math.round(row.odds * 100) + '%' }), el('span', { class: 'k', text: 'launch odds (logistic fit on ' + O.n + ' peers)' })));
-    grid.appendChild(el('div', { class: 'cell' }, el('span', { class: 'v', text: fmtUsd(row.blo) + ' – ' + fmtUsd(row.bhi) }), el('span', { class: 'k', text: 'P25–P75 band (held-out residuals; ' + Math.round(V.coverage * 100) + '% of real caps landed inside)' })));
-    grid.appendChild(el('div', { class: 'cell' }, el('span', { class: 'v', text: vd.tier + ' ' + (vd.net < 0 ? '−' : '+') + fmtUsd(Math.abs(vd.net)) }), el('span', { class: 'k', text: 'verdict under the standard plan · ' + (vd.nhr < 0 ? '−$' : '$') + Math.abs(vd.nhr).toFixed(2) + '/hour · refit rank range ' + row.lo + '–' + row.hi })));
+    grid.appendChild(cellEl(fmtUsd(row.imp), 'implied value' + (match ? ' ✓ recomputed in this page' : ' (recomputed ' + fmtUsd(recomputed) + ')'), 'gold'));
+    grid.appendChild(cellEl(fmtUsd(row.tvl), 'TVL'));
+    grid.appendChild(cellEl(fmtUsd(row.vif), 'value if it launches (size curve: e^{' + V.a.toFixed(2) + ' + ' + V.b.toFixed(2) + '·ln TVL}) · value rank #' + row.vr + ' of ' + ROWS.length + ' — the odds discount moves it to implied #' + row.rank));
+    grid.appendChild(cellEl(Math.round(row.odds * 100) + '%', 'launch odds (logistic fit on ' + O.n + ' peers)'));
+    grid.appendChild(cellEl(fmtUsd(row.blo) + ' – ' + fmtUsd(row.bhi), 'P25–P75 band (held-out residuals; ' + Math.round(V.coverage * 100) + '% of real caps landed inside)'));
+    grid.appendChild(cellEl(vd.tier + ' ' + fmtSigned(vd.net), 'verdict under the standard plan · ' + (vd.nhr < 0 ? '−$' : '$') + Math.abs(vd.nhr).toFixed(2) + '/hour · refit rank range ' + row.lo + '–' + row.hi));
     box.appendChild(grid);
     var stages = [
       ['TVL', row.tvl],
@@ -624,19 +611,15 @@
     var fees = row.gas * (wks + 2), carry = capital * PLAN.tbill_rate * wks / 52;
     var breakShare = row.odds * row.vif > 0 ? (fees + carry) / (row.odds * row.vif) * 1e6 : 0;
     var chips = el('div', { class: 'chips' });
-    chips.appendChild(el('span', { class: 'chip' }, el('b', { text: '$' + capital }), ' capital to start'));
-    chips.appendChild(el('span', { class: 'chip' }, el('b', { text: gas.replace('about ', '') }), ' per transaction on ' + chainOf(row)));
-    chips.appendChild(el('span', { class: 'chip' }, el('b', { text: hold + ' days' }), ' minimum hold'));
-    chips.appendChild(el('span', { class: 'chip' }, el('b', { text: '~35 min' }), ' setup + weekly upkeep, then the hold'));
-    chips.appendChild(el('span', { class: 'chip' }, el('b', { text: breakShare.toFixed(2) + ' ppm' }), ' break-even drop share (the plan assumes ' + (PLAN.drop_share * 1e6).toFixed(1) + ' ppm of launch value)'));
+    chips.appendChild(factEl('$' + capital, ' capital to start', 'chip'));
+    chips.appendChild(factEl(gas.replace('about ', ''), ' per transaction on ' + chainOf(row), 'chip'));
+    chips.appendChild(factEl(hold + ' days', ' minimum hold', 'chip'));
+    chips.appendChild(factEl('~35 min', ' setup + weekly upkeep, then the hold', 'chip'));
+    chips.appendChild(factEl(breakShare.toFixed(2) + ' ppm', ' break-even drop share (the plan assumes ' + (PLAN.drop_share * 1e6).toFixed(1) + ' ppm of launch value)', 'chip'));
     box.appendChild(chips);
     box.appendChild(el('h3', { text: 'How to farm it' }));
     var steps = el('ol', { class: 'steps' });
-    farmSteps(row).forEach(function (s) {
-      var li = el('li');
-      li.appendChild(document.createTextNode(s));
-      steps.appendChild(li);
-    });
+    farmSteps(row).forEach(function (s) { steps.appendChild(el('li', { text: s })); });
     box.appendChild(steps);
     box.appendChild(el('p', { class: 'note', text: 'Implied value is this entry\u2019s own claim from the snapshot\u2019s figures, never make.fun\u2019s. The protocol records no token; that is the snapshot\u2019s record, not proof it has none.' }));
     return box;
@@ -679,7 +662,7 @@
     m.appendChild(el('h2', { text: 'Model & method — ' + D.model_version }));
     var items = [
       ['What counts as pre-token: ', 'a protocol whose DefiLlama record carries no token (no market cap, no CoinGecko id, no symbol) and is not a wrapped, staked or bridged product of a token that already trades. That is the watchlist\u2019s own rule, applied without the $50M floor, so the board and the watchlist agree on what a launch is. Every one of the ' + D.universe + ' snapshot protocols is accounted for in exactly one lane on the board view.'],
-      ['The value model: ', 'an OLS fit of ln market cap on ln TVL over the ' + V.n + ' protocols that record a token with a usable cap (CEX records excluded). Held out, it misses by ×' + V.loo_miss.toFixed(2) + ' (leave-one-out) and ×' + V.wf_miss.toFixed(2) + ' (walk-forward), against ×' + V.flat_loo.toFixed(2) + ' / ×' + V.flat_wf.toFixed(2) + ' for the flat median multiple. Category offsets, chain count, growth and age were all tried and rejected — see the evidence panel.'],
+      ['The value model: ', (V.recency.kept ? 'a recency-weighted OLS fit' : 'an OLS fit') + ' of ln market cap on ln TVL over the ' + V.n + ' protocols that record a token with a usable cap (CEX records excluded). Held out, it misses by ×' + V.loo_miss.toFixed(2) + ' (leave-one-out) and ×' + V.wf_miss.toFixed(2) + ' (walk-forward), against ×' + V.flat_loo.toFixed(2) + ' / ×' + V.flat_wf.toFixed(2) + ' for the flat median multiple. Category offsets, chain count, growth and age were all tried and rejected — see the evidence panel.'],
       ['The odds model: ', 'a logistic fit (IRLS) over ' + O.n + ' peers — every protocol the ranking rule treats as a potential launcher of its own token — with the label "records a token" (a cap, a CoinGecko id or a symbol). Kept terms: ' + O.kept.join(' and ') + '. Brier ' + O.brier_10f.toFixed(3) + ' ten-fold and ' + O.brier_wf.toFixed(3) + ' walk-forward, against base-rate ' + O.base_10f.toFixed(3) + ' / ' + O.base_wf.toFixed(3) + '. Implied value = value-if-it-launches × odds.'],
       ['Ranges: ', 'each row\u2019s P25–P75 band is the middle half of the value model\u2019s leave-one-out residuals (×' + V.band_lo.toFixed(2) + ' to ×' + V.band_hi.toFixed(2) + '); ' + Math.round(V.coverage * 100) + '% of real caps landed inside it, against a 50% nominal. Rank ranges come from ' + PLAN.refits + ' seeded refits of both models on resampled training sets.'],
       ['Verdicts: ', 'expected drop (odds × value-if × a ' + (PLAN.drop_share * 100).toFixed(4) + '% drop share) minus fees (open, one action a week, close, at the chain\u2019s gas) minus the deposit\u2019s T-bill yield at ' + (PLAN.tbill_rate * 100).toFixed(0) + '% over the hold. FARM needs net ≥ $20/hour, LEAN ≥ $8/hour, WATCH is positive but slow, SKIP loses money. The farm sandbox recomputes every verdict under your own deposit, share and hold.'],
@@ -690,11 +673,11 @@
     items.forEach(function (it) {
       var li = el('li', {});
       li.appendChild(el('b', { text: it[0] }));
-      li.appendChild(document.createTextNode(it[1]));
+      li.appendChild(txt(it[1]));
       ul.appendChild(li);
     });
     m.appendChild(ul);
-    m.appendChild(el('p', {}, 'Snapshot: ', document.createTextNode(D.source + '. '), 'Snapshot date ' + D.as_of + '. Floor $' + D.floor_usd.toLocaleString('en-US') + '.'));
+    m.appendChild(el('p', { text: 'Snapshot: ' + D.source + '. Snapshot date ' + D.as_of + '. Floor $' + D.floor_usd.toLocaleString('en-US') + '.' }));
     return m;
   }
 
