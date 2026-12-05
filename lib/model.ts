@@ -1,4 +1,7 @@
-// Token Radar's model, radar-6: two fitted models, multiplied.
+// Token Radar's model, radar-7: two fitted models, multiplied. (The fit is
+// radar-6's — round 8 changed no fitted term; it added the four-part gate
+// audit of the macro-sector adoption, the Huber-over-macro retest, and the
+// band presentation. Every one of those is computed below, none hard-coded.)
 //
 //   value-if-launches: an OLS fit of log market cap on log TVL over the snapshot's
 //     own traded comparables (protocols that record a token with a usable cap).
@@ -68,7 +71,7 @@ export interface Snapshot {
 }
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-6';
+export const MODEL_VERSION = 'radar-7';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -133,6 +136,17 @@ export interface ValueFit {
   coverage10: number;
   coverage_wf: number;
   coverage10_wf: number;
+  /**
+   * Round 8: the same two bands calibrated on the leave-one-out residuals
+   * instead (the round-6 method), printed so the width's price is visible,
+   * with their measured walk-forward coverages.
+   */
+  band_loo_lo: number;
+  band_loo_hi: number;
+  band10_loo_lo: number;
+  band10_loo_hi: number;
+  cov_loo_wf: number;
+  cov10_loo_wf: number;
   /** Category offsets of the adopted weighted fit, shrunk with the adopted pseudo-count. */
   cat_lambda: number;
   cat_off: Record<string, number>;
@@ -141,7 +155,37 @@ export interface ValueFit {
    * the 33-category ridge at λ=16, and the best macro-sector ridge, each as
    * [leave-one-out miss, walk-forward miss], with the adopted variant named.
    */
-  ridge3: { none: [number, number]; cat: [number, number]; macro_lam: number; macro: [number, number]; sectors: number; adopted: string };
+  ridge3: {
+    none: [number, number];
+    cat: [number, number];
+    macro_lam: number;
+    macro: [number, number];
+    sectors: number;
+    adopted: string;
+    /**
+     * Round 8: the four-part promotion gate for the adopted macro ridge,
+     * computed on expanding-window walk-forward folds (see valueWfFoldMisses):
+     * per-fold relative lifts vs the displaced incumbent, their mean and
+     * spread, the noise-scaled threshold, fold wins, the worst fold, the LOO
+     * lift, how many of the four strengths keep a positive mean fold lift,
+     * and the four part verdicts in order. Printed on the evidence panel
+     * either way — a failed part is disclosed, not hidden.
+     */
+    gate: {
+      folds: number;
+      incumbent: string;
+      rk: number[];
+      rbar: number;
+      sr: number;
+      thr: number;
+      wins: number;
+      worst: number;
+      loo_lift: number;
+      lam_pos: number;
+      parts: boolean[];
+      passed: boolean;
+    };
+  };
   /** Sign-hold rates over the seeded refits, one per printed coefficient. */
   sign_holds: { name: string; holds: number }[];
   terms: TermResult[];
@@ -726,6 +770,39 @@ function valueWalkForwardX(comps: SnapshotProtocol[], asOf: string, terms: Value
   return { miss: missMultiple(residuals.map(Math.abs)), residuals };
 }
 
+/**
+ * Multi-fold walk-forward (round 8): the comparables in listed order under an
+ * expanding window — the first 40% train, the rest form four consecutive test
+ * blocks, each fold fitted on everything before its block with recency
+ * weights taken at the block's first listed date (the same weighting rule as
+ * the single-split walk-forward). Returns the per-fold miss multiples. The
+ * single split above stays the headline test; these folds exist so a
+ * promotion gate can judge sign consistency, which one split cannot show.
+ */
+function valueWfFoldMisses(comps: SnapshotProtocol[], asOf: string, terms: ValueTerm[], opts: ValueOpts): number[] {
+  const sorted = byListed(comps);
+  const init = Math.floor(sorted.length * 0.4);
+  const K = 4;
+  const sizes: number[] = [];
+  let rem = sorted.length - init;
+  for (let k = 0; k < K; k++) {
+    const s = Math.ceil(rem / (K - k));
+    sizes.push(s);
+    rem -= s;
+  }
+  const misses: number[] = [];
+  let start = init;
+  for (let k = 0; k < K; k++) {
+    const test = sorted.slice(start, start + sizes[k]!);
+    const firstAt = test[0]!.listed_at;
+    const refMs = firstAt === null ? Date.parse(`${asOf}T00:00:00Z`) : Date.parse(`${firstAt}T00:00:00Z`);
+    const model = fitValueX(sorted.slice(0, start), terms, refMs, opts);
+    misses.push(missMultiple(test.map((p) => Math.abs(Math.log(p.mcap_usd!) - predValueX(model, p, opts)))));
+    start += sizes[k]!;
+  }
+  return misses;
+}
+
 /** The flat baseline the old model used: one median cap/TVL multiple for everyone. */
 function flatMiss(train: SnapshotProtocol[], test: SnapshotProtocol[]): number {
   const med = median(train.map((p) => p.mcap_usd! / p.tvl_usd));
@@ -1075,9 +1152,52 @@ function fitAll(snapshot: Snapshot): FittedAll {
   if (macroAdopted) {
     for (const t of vTerms) if (t.name.startsWith('category ridge λ=')) t.kept = false;
   }
-  const valueOpts: ValueOpts = macroAdopted ? { catLambda: macroLam, catGroup: macroMap } : catLambda > 0 ? { catLambda } : {};
+  // (5) Round 8: Huber IRLS over the macro-sector offsets — the round-6
+  // Huber row's walk-forward hint, given the offsets it lacked. Same double
+  // pass, judged against the adopted macro fit: both tests must improve.
+  const hmOpts: ValueOpts = { huber: true, catLambda: macroLam, catGroup: macroMap };
+  const hmLoo = valueLooX(comps, asOf, keptV, hmOpts);
+  const hmWf = valueWalkForwardX(comps, asOf, keptV, hmOpts);
+  const hmKept = macroAdopted && hmLoo.miss < macroLoo!.miss && hmWf.miss < macroWf;
+  vTerms.push({ name: `Huber IRLS + macro-sector ridge λ=${macroLam} (weighted)`, test_a: round4(hmLoo.miss), test_b: round4(hmWf.miss), kept: hmKept });
+  // (6) Round 8: the four-part promotion gate for the macro ridge, against
+  // the incumbent it displaced (the adopted category ridge, or the
+  // no-offset fit had that failed). Computed either way; the evidence
+  // panel prints the verdict part by part, pass or fail.
+  const gateIncOpts: ValueOpts = catLambda > 0 ? { catLambda } : {};
+  const macroFolds = valueWfFoldMisses(comps, asOf, keptV, { catLambda: macroLam, catGroup: macroMap });
+  const incFolds = valueWfFoldMisses(comps, asOf, keptV, gateIncOpts);
+  const rk = macroFolds.map((m, k) => 1 - m / incFolds[k]!);
+  const rbar = rk.reduce((s, v) => s + v, 0) / rk.length;
+  const sr = Math.sqrt(rk.reduce((s, v) => s + (v - rbar) ** 2, 0) / (rk.length - 1));
+  const thr = Math.max(0.003, (0.5 * Math.max(sr, 0.001)) / Math.sqrt(rk.length));
+  const wins = rk.filter((v) => v > 0).length;
+  const needWins = Math.max(Math.ceil(0.65 * rk.length), rk.length <= 5 ? rk.length - 1 : 0);
+  const worst = Math.min(...rk);
+  const gateLooLift = 1 - macroLoo!.miss / incumbent.loo;
+  let lamPos = 0;
+  for (const lam of [16, 32, 64, 128]) {
+    const f = valueWfFoldMisses(comps, asOf, keptV, { catLambda: lam, catGroup: macroMap });
+    if (f.reduce((s, m, k) => s + (1 - m / incFolds[k]!), 0) / f.length > 0) lamPos += 1;
+  }
+  const gateParts = [rbar >= thr, wins >= needWins && worst >= -0.025, gateLooLift >= -0.002, lamPos >= 3];
+  const gate = {
+    folds: rk.length,
+    incumbent: catLambda > 0 ? `33 categories, λ=${catLambda}` : 'no offsets',
+    rk: rk.map(round4),
+    rbar: round4(rbar),
+    sr: round4(sr),
+    thr: round4(thr),
+    wins,
+    worst: round4(worst),
+    loo_lift: round4(gateLooLift),
+    lam_pos: lamPos,
+    parts: gateParts,
+    passed: gateParts.every(Boolean),
+  };
+  const valueOpts: ValueOpts = hmKept ? hmOpts : macroAdopted ? { catLambda: macroLam, catGroup: macroMap } : catLambda > 0 ? { catLambda } : {};
   const adoptedLambda = macroAdopted ? macroLam : catLambda;
-  const usedLoo = macroAdopted ? macroLoo! : catLoo ?? wLoo;
+  const usedLoo = hmKept ? hmLoo : macroAdopted ? macroLoo! : catLoo ?? wLoo;
   const usedWfResid = valueWalkForwardX(comps, asOf, keptV, valueOpts);
   const usedWf = catLoo ? catWf : wWf;
   void usedWf;
@@ -1103,6 +1223,15 @@ function fitAll(snapshot: Snapshot): FittedAll {
   const band10Lo = qAt(0.1);
   const band10Hi = qAt(0.9);
   const covOf = (res: number[], lo: number, hi: number): number => round4(res.filter((r) => r >= lo && r <= hi).length / res.length);
+  // Round 8: the same bands calibrated on the leave-one-out residuals (the
+  // round-6 method), so the panel can print what the narrower bands would
+  // have covered on the walk-forward fold.
+  const sortedLooResid = [...usedLoo.residuals].sort((a, b) => a - b);
+  const qLoo = (f: number): number => sortedLooResid[Math.min(sortedLooResid.length - 1, Math.max(0, Math.floor(f * sortedLooResid.length)))]!;
+  const bandLooLo = qLoo(0.25);
+  const bandLooHi = qLoo(0.75);
+  const band10LooLo = qLoo(0.1);
+  const band10LooHi = qLoo(0.9);
   const value: ValueFit = {
     a: valueModel.beta[0]!,
     b: valueModel.beta[1]!,
@@ -1119,6 +1248,12 @@ function fitAll(snapshot: Snapshot): FittedAll {
     coverage10: covOf(usedLoo.residuals, band10Lo, band10Hi),
     coverage_wf: covOf(usedWfResid.residuals, bandLo, bandHi),
     coverage10_wf: covOf(usedWfResid.residuals, band10Lo, band10Hi),
+    band_loo_lo: round4(Math.exp(bandLooLo)),
+    band_loo_hi: round4(Math.exp(bandLooHi)),
+    band10_loo_lo: round4(Math.exp(band10LooLo)),
+    band10_loo_hi: round4(Math.exp(band10LooHi)),
+    cov_loo_wf: covOf(usedWfResid.residuals, bandLooLo, bandLooHi),
+    cov10_loo_wf: covOf(usedWfResid.residuals, band10LooLo, band10LooHi),
     cat_lambda: adoptedLambda,
     cat_off: catOffOut,
     ridge3: {
@@ -1128,6 +1263,7 @@ function fitAll(snapshot: Snapshot): FittedAll {
       macro: [round4(macroLoo!.miss), round4(macroWf)],
       sectors: sectorCount,
       adopted: macroAdopted ? 'macro' : catLambda > 0 ? 'category' : 'none',
+      gate,
     },
     sign_holds: [],
     terms: vTerms,
