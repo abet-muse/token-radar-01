@@ -20,6 +20,13 @@
 // their own training sets with a fixed-seed PRNG in this file, so two runs of the
 // program agree byte for byte. All fitting happens here, at build time.
 //
+// Each board row also carries a value rank — its place in the ordering by
+// value-if-it-launches alone, before the odds discount — so the dashboard can
+// show both rankings side by side and name the rows the odds pushed down.
+// A recency-weighted refit of the value model (weights halving every 12 months
+// of listing age, the half-life fixed in advance) is run as a printed
+// experiment and adopted only on the double test stated at RecencyResult.
+//
 // The board ranks every protocol the house rule calls pre-token (the watchlist is
 // the floor, never the ceiling), and the lane accounting below places every one of
 // the snapshot's protocols in exactly one lane, so nothing is silently dropped.
@@ -59,7 +66,7 @@ export interface Snapshot {
 }
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3';
+export const MODEL_VERSION = 'radar-4';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -87,6 +94,25 @@ export interface TermResult {
   kept: boolean;
 }
 
+/**
+ * The recency experiment's record: a time-decay weighted refit of the value
+ * model, run once with its half-life fixed in advance (12 months — a protocol
+ * listed a year before the reference point counts half as much; conservative
+ * because the traded set spans years and a shorter half-life would let a
+ * handful of recent listings dominate 119 samples). The weighted numbers are
+ * printed either way; the weighted fit is adopted only when its walk-forward
+ * miss beats the unweighted fit's and its leave-one-out miss is no more than
+ * 5% worse.
+ */
+export interface RecencyResult {
+  half_life_months: number;
+  loo_miss: number;
+  wf_miss: number;
+  base_loo: number;
+  base_wf: number;
+  kept: boolean;
+}
+
 /** The value model as fitted, with its validation numbers. */
 export interface ValueFit {
   a: number;
@@ -100,6 +126,7 @@ export interface ValueFit {
   band_hi: number;
   coverage: number;
   terms: TermResult[];
+  recency: RecencyResult;
 }
 
 /** The odds model as fitted, with its validation numbers. */
@@ -137,6 +164,8 @@ export interface BoardRow {
   rank: number;
   rank_lo: number;
   rank_hi: number;
+  /** This row's rank by value-if-it-launches alone (the printed value_if_usd, slug breaks ties). */
+  value_rank: number;
   slug: string;
   name: string;
   category: string | null;
@@ -165,6 +194,7 @@ export interface RadarRow {
   rank: number;
   rank_lo: number;
   rank_hi: number;
+  value_rank: number;
   slug: string;
   name: string;
   category: string | null;
@@ -449,6 +479,82 @@ function valueWalkForward(comps: SnapshotProtocol[], asOf: string, terms: ValueT
   return missMultiple(sorted.slice(cut).map((p) => Math.abs(Math.log(p.mcap_usd!) - predValue(model, p, asOf, terms))));
 }
 
+/** The recency experiment's half-life: 12 months, in days, fixed before any test is run. */
+const RECENCY_HALF_LIFE_DAYS = 365.25;
+
+/** A comparable's recency weight at a reference instant: halved per half-life of age. */
+function recencyWeight(listedAt: string | null, refMs: number): number {
+  const t = listedAt === null ? NaN : Date.parse(`${listedAt}T00:00:00Z`);
+  const age = Number.isFinite(t) ? Math.max(0, (refMs - t) / DAY_MS) : UNKNOWN_AGE_DAYS;
+  return Math.pow(0.5, age / RECENCY_HALF_LIFE_DAYS);
+}
+
+/** Weighted least squares through the weighted normal equations. */
+function wols(X: number[][], y: number[], w: number[]): number[] {
+  const k = X[0]!.length;
+  const A = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  const b = new Array<number>(k).fill(0);
+  for (let i = 0; i < X.length; i++) {
+    for (let a = 0; a < k; a++) {
+      b[a] = b[a]! + w[i]! * X[i]![a]! * y[i]!;
+      for (let c = 0; c < k; c++) A[a]![c] = A[a]![c]! + w[i]! * X[i]![a]! * X[i]![c]!;
+    }
+  }
+  return solveLin(A, b);
+}
+
+/** Fit the value model with recency weights taken at `refMs`; category offsets use weighted means. */
+function fitValueW(train: SnapshotProtocol[], asOf: string, terms: ValueTerm[], refMs: number): ValueModel {
+  const plain = terms.filter((t) => t !== 'cat');
+  const beta = wols(
+    train.map((p) => valueFeatures(p, asOf, plain)),
+    train.map((p) => Math.log(p.mcap_usd!)),
+    train.map((p) => recencyWeight(p.listed_at, refMs)),
+  );
+  const catOff = new Map<string, number>();
+  if (terms.includes('cat')) {
+    const byCat = new Map<string, { sw: number; swr: number }>();
+    train.forEach((p) => {
+      const pred = valueFeatures(p, asOf, plain).reduce((s, v, j) => s + v * beta[j]!, 0);
+      const acc = byCat.get(p.category ?? '') ?? { sw: 0, swr: 0 };
+      const w = recencyWeight(p.listed_at, refMs);
+      acc.sw += w;
+      acc.swr += w * (Math.log(p.mcap_usd!) - pred);
+      byCat.set(p.category ?? '', acc);
+    });
+    for (const [cat, acc] of byCat) catOff.set(cat, (acc.sw / (acc.sw + 8)) * (acc.swr / acc.sw));
+  }
+  return { beta, catOff };
+}
+
+/** Leave-one-out miss of the recency-weighted fit; weights are taken at the snapshot date. */
+function valueLooW(comps: SnapshotProtocol[], asOf: string, terms: ValueTerm[]): { miss: number; residuals: number[] } {
+  const refMs = Date.parse(`${asOf}T00:00:00Z`);
+  const errs: number[] = [];
+  const residuals: number[] = [];
+  comps.forEach((p, i) => {
+    const model = fitValueW(comps.filter((_, j) => j !== i), asOf, terms, refMs);
+    const resid = Math.log(p.mcap_usd!) - predValue(model, p, asOf, terms);
+    residuals.push(resid);
+    errs.push(Math.abs(resid));
+  });
+  return { miss: missMultiple(errs), residuals };
+}
+
+/**
+ * Walk-forward miss of the recency-weighted fit. Weights inside the training
+ * fold are taken at the fold's cut point — the first test protocol's listed
+ * date — never at the snapshot date, so no fold sees its own future.
+ */
+function valueWalkForwardW(comps: SnapshotProtocol[], asOf: string, terms: ValueTerm[]): number {
+  const sorted = byListed(comps);
+  const cut = Math.floor(sorted.length * 0.6);
+  const cutAt = sorted[cut]!.listed_at;
+  const refMs = cutAt === null ? Date.parse(`${asOf}T00:00:00Z`) : Date.parse(`${cutAt}T00:00:00Z`);
+  const model = fitValueW(sorted.slice(0, cut), asOf, terms, refMs);
+  return missMultiple(sorted.slice(cut).map((p) => Math.abs(Math.log(p.mcap_usd!) - predValue(model, p, asOf, terms))));
+}
+
 /** The flat baseline the old model used: one median cap/TVL multiple for everyone. */
 function flatMiss(train: SnapshotProtocol[], test: SnapshotProtocol[]): number {
   const med = median(train.map((p) => p.mcap_usd! / p.tvl_usd));
@@ -620,25 +726,43 @@ function fitAll(snapshot: Snapshot): FittedAll {
   }
   const finalLoo = keptV.length > 0 ? valueLoo(comps, asOf, keptV) : baseLoo;
   const finalWf = keptV.length > 0 ? valueWalkForward(comps, asOf, keptV) : baseWf;
-  const valueModel = fitValue(comps, asOf, keptV);
+  // The recency experiment, run once on the kept term set: adopted only when
+  // its walk-forward miss beats the unweighted fit's and its leave-one-out
+  // miss is no more than 5% worse. The record is printed either way.
+  const wLoo = valueLooW(comps, asOf, keptV);
+  const wWf = valueWalkForwardW(comps, asOf, keptV);
+  const recencyKept = wWf < finalWf && wLoo.miss <= finalLoo.miss * 1.05;
+  const usedLoo = recencyKept ? wLoo : finalLoo;
+  const usedWf = recencyKept ? wWf : finalWf;
+  const valueModel = recencyKept
+    ? fitValueW(comps, asOf, keptV, Date.parse(`${asOf}T00:00:00Z`))
+    : fitValue(comps, asOf, keptV);
   // The band: the middle half of the leave-one-out residuals, with measured coverage.
-  const sortedResid = [...finalLoo.residuals].sort((a, b) => a - b);
+  const sortedResid = [...usedLoo.residuals].sort((a, b) => a - b);
   const qAt = (f: number): number => sortedResid[Math.min(sortedResid.length - 1, Math.max(0, Math.floor(f * sortedResid.length)))]!;
   const bandLo = qAt(0.25);
   const bandHi = qAt(0.75);
-  const covered = finalLoo.residuals.filter((r) => r >= bandLo && r <= bandHi).length;
+  const covered = usedLoo.residuals.filter((r) => r >= bandLo && r <= bandHi).length;
   const value: ValueFit = {
     a: valueModel.beta[0]!,
     b: valueModel.beta[1]!,
     n: comps.length,
-    loo_miss: round4(finalLoo.miss),
-    wf_miss: round4(finalWf),
+    loo_miss: round4(usedLoo.miss),
+    wf_miss: round4(usedWf),
     flat_loo: round4(flatLoo(comps)),
     flat_wf: round4(flatWalkForward(comps)),
     band_lo: round4(Math.exp(bandLo)),
     band_hi: round4(Math.exp(bandHi)),
-    coverage: round4(covered / finalLoo.residuals.length),
+    coverage: round4(covered / usedLoo.residuals.length),
     terms: vTerms,
+    recency: {
+      half_life_months: 12,
+      loo_miss: round4(wLoo.miss),
+      wf_miss: round4(wWf),
+      base_loo: round4(finalLoo.miss),
+      base_wf: round4(finalWf),
+      kept: recencyKept,
+    },
   };
 
   // Odds ablation: forward selection, each candidate against the kept set, both tests.
@@ -699,7 +823,9 @@ function rankRanges(
   const resample = (data: SnapshotProtocol[]): SnapshotProtocol[] =>
     data.map(() => data[Math.floor(rand() * data.length)]!);
   for (let r = 0; r < PLAN.refits; r++) {
-    const vm = fitValue(resample(fitted.comps), snapshot.as_of, fitted.valueTerms);
+    const vm = fitted.value.recency.kept
+      ? fitValueW(resample(fitted.comps), snapshot.as_of, fitted.valueTerms, Date.parse(`${snapshot.as_of}T00:00:00Z`))
+      : fitValue(resample(fitted.comps), snapshot.as_of, fitted.valueTerms);
     const ob = fitLogit(resample(fitted.peers), snapshot.as_of, fitted.oddsTerms);
     const scored = candidates.map((p) => ({
       slug: p.slug,
@@ -951,6 +1077,13 @@ export function buildBoard(snapshot: Snapshot, fitted: FittedAll): BoardRow[] {
   const ranges = rankRanges(candidates, snapshot, fitted);
   const scored = candidates.map((p) => ({ p, s: scoreOf(p, snapshot, fitted) }));
   scored.sort((a, b) => b.s.implied - a.s.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  // The second ranking: by the printed value-if-it-launches alone, slug breaking
+  // ties, so the page can recompute it from the numbers it is given.
+  const valueRank = new Map(
+    [...scored]
+      .sort((a, b) => Math.round(b.s.valueIf) - Math.round(a.s.valueIf) || (a.p.slug < b.p.slug ? -1 : 1))
+      .map((x, i) => [x.p.slug, i + 1] as [string, number]),
+  );
   return scored.map(({ p, s }, i) => {
     const range = ranges.get(p.slug) ?? [i + 1, i + 1];
     const rankLo = Math.min(range[0], i + 1);
@@ -963,6 +1096,7 @@ export function buildBoard(snapshot: Snapshot, fitted: FittedAll): BoardRow[] {
       rank: i + 1,
       rank_lo: rankLo,
       rank_hi: rankHi,
+      value_rank: valueRank.get(p.slug)!,
       slug: p.slug,
       name: p.name,
       category: p.category,
@@ -1011,6 +1145,7 @@ export function radarRow(row: BoardRow): RadarRow {
     rank: row.rank,
     rank_lo: row.rank_lo,
     rank_hi: row.rank_hi,
+    value_rank: row.value_rank,
     slug: row.slug,
     name: row.name,
     category: row.category,
@@ -1131,7 +1266,7 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
  * network. Rows are positional arrays so the dossier's text cap still holds the whole
  * source: [rank, rank_lo, rank_hi, slug, name, category, chains, tvl, change_7d,
  * age_days, implied, value_if, odds, band_lo, band_hi, tier, net, net_per_hour,
- * gas_usd, capital_usd]; live rows are [slug, name, category, chains, tvl, mcap,
+ * gas_usd, capital_usd, value_rank]; live rows are [slug, name, category, chains, tvl, mcap,
  * change_7d]. The page refits nothing: it recomputes each row's implied value from
  * the fitted coefficients data.js carries and checks the number board.json carries.
  */
@@ -1157,6 +1292,7 @@ export function dataScript(radar: RadarData): string {
     r.net_per_hour,
     r.gas_usd,
     r.capital_usd,
+    r.value_rank,
   ]);
   const live = radar.live.map((l) => [l.slug, l.name, l.category, l.chains, l.tvl_usd, l.mcap_usd, l.change_7d]);
   const compact = {
