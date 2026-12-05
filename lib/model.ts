@@ -148,6 +148,7 @@ export interface RadarData {
   model: ModelConstants;
   model_version: string;
   watchlist_size: number;
+  watchlist: string[];
   board_size: number;
   early_size: number;
   live_size: number;
@@ -509,6 +510,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     model,
     model_version: MODEL_VERSION,
     watchlist_size: snapshot.watchlist.length,
+    watchlist: [...snapshot.watchlist],
     board_size: board.length,
     early_size: early,
     live_size: live.length,
@@ -610,6 +612,7 @@ export function dataScript(radar: RadarData): string {
     model: radar.model,
     model_version: radar.model_version,
     watchlist_size: radar.watchlist_size,
+    watchlist: radar.watchlist,
     board_size: radar.board_size,
     early_size: radar.early_size,
     live_size: radar.live_size,
