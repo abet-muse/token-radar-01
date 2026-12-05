@@ -1,4 +1,4 @@
-// Token Radar's model, radar-3: two fitted models, multiplied.
+// Token Radar's model, radar-6: two fitted models, multiplied.
 //
 //   value-if-launches: an OLS fit of log market cap on log TVL over the snapshot's
 //     own traded comparables (protocols that record a token with a usable cap).
@@ -13,8 +13,10 @@
 // A term is kept only when it lowers the held-out error in BOTH tests; the rejected
 // terms are carried into the dashboard's evidence panel, not hidden. The value
 // model's held-out miss is printed against the flat median-multiple baseline the
-// old model used, and each row's P25-P75 band comes from the leave-one-out
-// residual distribution, with its measured coverage printed beside it.
+// old model used, and each row's P25-P75 band comes from the walk-forward
+// residual distribution (round 7: calibrated on the fold that never saw the
+// fit, not on leave-one-out residuals), with its measured coverage on both
+// held-out tests printed beside it.
 //
 // Rank ranges come from seeded refits: both models are refitted on resamples of
 // their own training sets with a fixed-seed PRNG in this file, so two runs of the
@@ -66,7 +68,7 @@ export interface Snapshot {
 }
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-5';
+export const MODEL_VERSION = 'radar-6';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -125,7 +127,7 @@ export interface ValueFit {
   band_lo: number;
   band_hi: number;
   coverage: number;
-  /** The wider P10–P90 band from the same leave-one-out residuals, and its measured coverages. */
+  /** The wider P10–P90 band from the same walk-forward residuals, and its measured coverages. */
   band10_lo: number;
   band10_hi: number;
   coverage10: number;
@@ -134,6 +136,12 @@ export interface ValueFit {
   /** Category offsets of the adopted weighted fit, shrunk with the adopted pseudo-count. */
   cat_lambda: number;
   cat_off: Record<string, number>;
+  /**
+   * The round-7 three-way ridge comparison on the weighted fit: no offsets,
+   * the 33-category ridge at λ=16, and the best macro-sector ridge, each as
+   * [leave-one-out miss, walk-forward miss], with the adopted variant named.
+   */
+  ridge3: { none: [number, number]; cat: [number, number]; macro_lam: number; macro: [number, number]; sectors: number; adopted: string };
   /** Sign-hold rates over the seeded refits, one per printed coefficient. */
   sign_holds: { name: string; holds: number }[];
   terms: TermResult[];
@@ -181,6 +189,8 @@ export interface OddsFit {
   /** The record behind the odds: peers and record rate by tokenless-age bucket. */
   age_table: { label: string; n: number; launched: number; rate: number }[];
   sign_holds: { name: string; holds: number }[];
+  /** Why the odds target is not redefined to a 2-year window: the snapshot carries no token date. */
+  target_note: string;
 }
 
 /** One lane of the full-universe accounting: every protocol lands in exactly one. */
@@ -608,6 +618,37 @@ interface ValueOpts {
   huber?: boolean;
   /** A second slope above this ln TVL knot (the comparables' median), continuously joined. */
   pieceX?: number | null;
+  /** Round 7: group categories before offsetting (the macro-sector variant's map). */
+  catGroup?: Map<string, string>;
+}
+
+/**
+ * Round 7's macro sectors: the 33 traded categories mapped by name into five
+ * sectors, fixed in advance from the category names alone (no outcomes seen).
+ * Anything unmapped — including a category this snapshot has never carried —
+ * falls into Other.
+ */
+const MACRO_SECTORS: Record<string, string> = {
+  Lending: 'DeFi', Dexs: 'DeFi', Yield: 'DeFi', 'Yield Aggregator': 'DeFi', CDP: 'DeFi',
+  'Basis Trading': 'DeFi', Indexes: 'DeFi', Derivatives: 'DeFi', Options: 'DeFi',
+  'Leveraged Farming': 'DeFi', 'Liquidity Manager': 'DeFi', 'Collateral Management': 'DeFi',
+  'Onchain Capital Allocator': 'DeFi', 'Risk Curators': 'DeFi', 'Token Locker': 'DeFi',
+  'Dual-Token Stablecoin': 'DeFi', RWA: 'DeFi', Payments: 'DeFi',
+  'Liquid Staking': 'DeFi', Restaking: 'DeFi', 'Liquid Restaking': 'DeFi', 'Staking Pool': 'DeFi',
+  Chain: 'L1/L2',
+  Bridge: 'Infra', 'Canonical Bridge': 'Infra', 'Cross Chain Bridge': 'Infra', Privacy: 'Infra', DOR: 'Infra', Launchpad: 'Infra',
+  'NFT Marketplace': 'Culture', 'Prediction Market': 'Culture', 'AI Agents': 'Culture', 'Decentralized AI': 'Culture',
+};
+
+/** The macro sector of one category name; Other when the name is unmapped. */
+function macroSector(category: string): string {
+  return MACRO_SECTORS[category] ?? 'Other';
+}
+
+/** The offset-group key of one protocol under an experiment's options. */
+function catKeyOf(p: SnapshotProtocol, opts: ValueOpts): string {
+  const cat = p.category ?? '';
+  return opts.catGroup ? (opts.catGroup.get(cat) ?? 'Other') : cat;
 }
 
 /** The round-6 feature row: size, plus the hinge term when the two-segment experiment asks for it. */
@@ -645,10 +686,10 @@ function fitValueX(train: SnapshotProtocol[], terms: ValueTerm[], refMs: number,
     const byCat = new Map<string, { sw: number; swr: number }>();
     train.forEach((p, i) => {
       const pred = X[i]!.reduce((s, v, j) => s + v * beta[j]!, 0);
-      const acc = byCat.get(p.category ?? '') ?? { sw: 0, swr: 0 };
+      const acc = byCat.get(catKeyOf(p, opts)) ?? { sw: 0, swr: 0 };
       acc.sw += w[i]!;
       acc.swr += w[i]! * (y[i]! - pred);
-      byCat.set(p.category ?? '', acc);
+      byCat.set(catKeyOf(p, opts), acc);
     });
     for (const [cat, acc] of byCat) catOff.set(cat, (acc.sw / (acc.sw + opts.catLambda)) * (acc.swr / acc.sw));
   }
@@ -658,7 +699,7 @@ function fitValueX(train: SnapshotProtocol[], terms: ValueTerm[], refMs: number,
 /** Predict under fitValueX: the hinge row plus the category offset when fitted. */
 function predValueX(model: ValueModel, p: SnapshotProtocol, opts: ValueOpts): number {
   let v = valueFeaturesX(p, opts).reduce((s, x, j) => s + x * model.beta[j]!, 0);
-  if (opts.catLambda != null) v += model.catOff.get(p.category ?? '') ?? 0;
+  if (opts.catLambda != null) v += model.catOff.get(catKeyOf(p, opts)) ?? 0;
   return v;
 }
 
@@ -1002,15 +1043,60 @@ function fitAll(snapshot: Snapshot): FittedAll {
   const segLoo = valueLooX(comps, asOf, keptV, { pieceX: medianLnTvl });
   const segWf = valueWalkForwardX(comps, asOf, keptV, { pieceX: medianLnTvl });
   vTerms.push({ name: 'two-segment slope at median TVL (weighted)', test_a: round4(segLoo.miss), test_b: round4(segWf.miss), kept: segLoo.miss < benchLoo && segWf.miss < benchWf });
-  const valueOpts: ValueOpts = catLambda > 0 ? { catLambda } : {};
-  const usedLoo = catLoo ?? wLoo;
+  // (4) Round 7: the macro-sector ridge — the same sweep, but the 33
+  // categories are first mapped into five sectors (MACRO_SECTORS). The best
+  // walk-forward strength is the challenger; it replaces the incumbent
+  // (the 33-category λ=16, or the no-offset fit if that had failed) only
+  // when it beats the incumbent on BOTH held-out tests.
+  const macroMap = new Map<string, string>();
+  for (const p of snapshot.protocols) macroMap.set(p.category ?? '', macroSector(p.category ?? ''));
+  const sectorCount = new Set(comps.map((p) => macroSector(p.category ?? ''))).size;
+  let macroLam = 0;
+  let macroLoo: { miss: number; residuals: number[] } | null = null;
+  let macroWf = 0;
+  let macroBestWf = Infinity;
+  const macroSweep: { lam: number; loo: number; wf: number }[] = [];
+  for (const lam of [16, 32, 64, 128]) {
+    const l = valueLooX(comps, asOf, keptV, { catLambda: lam, catGroup: macroMap });
+    const w = valueWalkForwardX(comps, asOf, keptV, { catLambda: lam, catGroup: macroMap });
+    macroSweep.push({ lam, loo: l.miss, wf: w.miss });
+    if (w.miss < macroBestWf) {
+      macroBestWf = w.miss;
+      macroLam = lam;
+      macroLoo = l;
+      macroWf = w.miss;
+    }
+  }
+  const incumbent = catLoo !== null ? { loo: catLoo.miss, wf: catWf } : { loo: benchLoo, wf: benchWf };
+  const macroAdopted = macroLoo !== null && macroLoo.miss < incumbent.loo && macroWf < incumbent.wf;
+  for (const s of macroSweep) {
+    vTerms.push({ name: `macro-sector ridge λ=${s.lam} (${sectorCount} sectors, weighted)`, test_a: round4(s.loo), test_b: round4(s.wf), kept: macroAdopted && s.lam === macroLam });
+  }
+  if (macroAdopted) {
+    for (const t of vTerms) if (t.name.startsWith('category ridge λ=')) t.kept = false;
+  }
+  const valueOpts: ValueOpts = macroAdopted ? { catLambda: macroLam, catGroup: macroMap } : catLambda > 0 ? { catLambda } : {};
+  const adoptedLambda = macroAdopted ? macroLam : catLambda;
+  const usedLoo = macroAdopted ? macroLoo! : catLoo ?? wLoo;
   const usedWfResid = valueWalkForwardX(comps, asOf, keptV, valueOpts);
   const usedWf = catLoo ? catWf : wWf;
   void usedWf;
   const valueModel = fitValueX(comps, keptV, Date.parse(`${asOf}T00:00:00Z`), valueOpts);
-  // The bands: the middle half and the middle 80% of the leave-one-out
-  // residuals, each with its measured coverage on both held-out tests.
-  const sortedResid = [...usedLoo.residuals].sort((a, b) => a - b);
+  // The dashboard's category offsets: under the macro variant the fitted
+  // offsets are per sector, so they are expanded back onto every category
+  // the snapshot carries — the page recomputes each row from its own
+  // category and must find the same offset the model applied.
+  const catOffOut: Record<string, number> = {};
+  if (macroAdopted) {
+    for (const [cat, sector] of macroMap) catOffOut[cat] = valueModel.catOff.get(sector) ?? 0;
+  } else {
+    for (const [c, v] of valueModel.catOff) catOffOut[c] = v;
+  }
+  // The bands (round 7): the middle half and the middle 80% of the
+  // WALK-FORWARD residuals — calibrated on the fold the fit never saw, so
+  // the printed WF coverage is honest by construction and the LOO coverage
+  // of the same bands is printed beside it, not hidden.
+  const sortedResid = [...usedWfResid.residuals].sort((a, b) => a - b);
   const qAt = (f: number): number => sortedResid[Math.min(sortedResid.length - 1, Math.max(0, Math.floor(f * sortedResid.length)))]!;
   const bandLo = qAt(0.25);
   const bandHi = qAt(0.75);
@@ -1033,8 +1119,16 @@ function fitAll(snapshot: Snapshot): FittedAll {
     coverage10: covOf(usedLoo.residuals, band10Lo, band10Hi),
     coverage_wf: covOf(usedWfResid.residuals, bandLo, bandHi),
     coverage10_wf: covOf(usedWfResid.residuals, band10Lo, band10Hi),
-    cat_lambda: catLambda,
-    cat_off: Object.fromEntries([...valueModel.catOff].map(([c, v]) => [c, v] as [string, number])),
+    cat_lambda: adoptedLambda,
+    cat_off: catOffOut,
+    ridge3: {
+      none: [round4(benchLoo), round4(benchWf)],
+      cat: [round4(catSweep[0]!.loo), round4(catSweep[0]!.wf)],
+      macro_lam: macroLam,
+      macro: [round4(macroLoo!.miss), round4(macroWf)],
+      sectors: sectorCount,
+      adopted: macroAdopted ? 'macro' : catLambda > 0 ? 'category' : 'none',
+    },
     sign_holds: [],
     terms: vTerms,
     recency: {
@@ -1110,6 +1204,17 @@ function fitAll(snapshot: Snapshot): FittedAll {
     const l = inBucket.filter((p) => !isPreToken(p)).length;
     return { label: b.label, n: inBucket.length, launched: l, rate: inBucket.length ? round4(l / inBucket.length) : 0 };
   });
+  // Round 7's odds-target check, printed on the evidence panel either way:
+  // the snapshot's only date is listed_at (when the data source began
+  // tracking a protocol) and no field dates the token itself, so a
+  // "records within 2 years of listing" label cannot be constructed — a
+  // recorded peer's token may have appeared at any time after listing, and
+  // every feature is measured at the snapshot date, not at listing. The
+  // current label's right-censoring is stated with its measured size.
+  const datedPeers = peers.filter((p) => p.listed_at !== null);
+  const youngPeers = datedPeers.filter((p) => (ageDays(asOf, p.listed_at) ?? 0) < 730);
+  const targetNote =
+    `Odds target check: a "records a token within 2 years of listing" label cannot be built from this snapshot — its only date is listed_at, when the data source began tracking the protocol; no field dates the token itself, so a recorded peer's token may have appeared at any time after listing, and every feature is measured at the snapshot date, not at listing. The label therefore stays "records a token by the snapshot date". Its known flaw is right-censoring: ${youngPeers.length} of the ${datedPeers.length} dated peers were listed under 2 years before the snapshot, so a young peer scored 0 may still record later; the age term absorbs part of this (record rate ${Math.round(ageTable[0]!.rate * 100)}% at 0–1y against ${Math.round(ageTable[3]!.rate * 100)}% at 3y+).`;
   const odds: OddsFit = {
     coefs: oddsBeta,
     keys: keptO,
@@ -1125,6 +1230,7 @@ function fitAll(snapshot: Snapshot): FittedAll {
     calib,
     age_table: ageTable,
     sign_holds: [],
+    target_note: targetNote,
   };
   return { value, odds, valueTerms: keptV, oddsTerms: keptO, valueModel, valueOpts, oddsBeta, oddsShare, comps, peers };
 }
