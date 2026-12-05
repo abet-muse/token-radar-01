@@ -36,39 +36,57 @@ The board ranks every protocol the house rule calls pre-token — the watchlist'
 products of tokens that already trade out of the ranking. Live-token protocols
 are shown apart, at the market's own values.
 
-## The model — radar-5 (current)
+## The model — radar-6 (current)
 
 Two fitted models, multiplied — nothing is a hand-set multiplier, and no
 protocol name is ever special-cased:
 
 - **Value if it launches:** a recency-weighted OLS fit of ln market cap on
   ln TVL over the snapshot's own traded comparables (119 protocols with a
-  usable cap), plus category offsets shrunk by a ridge pseudo-count of
-  λ=16: ln cap = 8.180 + 0.458 · ln TVL + category offset on this snapshot.
+  usable cap), plus a macro-sector offset shrunk by a ridge pseudo-count of
+  λ=16: ln cap = 8.180 + 0.458 · ln TVL + sector offset on this snapshot.
   The weights came from a printed experiment, not a guess: a time-decay
   refit (weights halving every 12 months of listing age, fixed in advance)
-  scored walk-forward ×7.16 against the unweighted fit's ×7.23. The ridge
-  was retested under that weighted fit in round 6 at λ = 16/32/64/128 —
-  all four passed both held-out tests and λ=16 was best — after round 4
-  had rejected category offsets under the unweighted fit. Against the flat
-  median multiple the radar-2 model used (×5.88 / ×8.76), the adopted fit
-  misses by ×4.79 (leave-one-out) and ×7.15 (walk-forward), and the board's
-  hero card leads with the walk-forward number.
+  scored walk-forward ×7.16 against the unweighted fit's ×7.23. Round 7
+  re-ran the offset question three ways under the weighted fit: no offsets
+  (LOO ×4.82 / WF ×7.16), the round-6 33-category ridge λ=16 (×4.79 /
+  ×7.15), and the 33 categories mapped to macro sectors (DeFi, L1/L2,
+  Infra, Culture, Other — 4 sectors hold traded comparables here) at
+  λ = 16/32/64/128. The macro-sector variant beat the incumbent on both
+  held-out tests at every λ and was adopted at λ=16; the evidence panel
+  prints all three ways and states plainly that the ≥2% walk-forward lift
+  gate suggested for categorical expansions is not met (macro lift over
+  no offsets: 0.8%) — the house double-pass rule governed instead.
+  Against the flat median multiple the radar-2 model used (×5.88 / ×8.76),
+  the adopted fit misses by ×4.67 (leave-one-out) and ×7.10
+  (walk-forward), and the board's hero card leads with the walk-forward
+  number.
 - **Launch odds:** a logistic fit (IRLS) over 442 peers — every protocol the
   ranking rule treats as a potential launcher of its own token — keeping only
   size and tokenless age (7-day growth, chain count and the category token
   share were each re-screened in round 6 and rejected on the double test).
   Brier 0.225 ten-fold and 0.276 walk-forward, against base-rate
-  0.247 / 0.303. The live odds are isotonic-calibrated on the ten-fold
+  0.247 / 0.302. The live odds are isotonic-calibrated on the ten-fold
   out-of-fold predictions, because that calibrator lowered the out-of-fold
   Brier (0.2245 → 0.2134); Platt scaling (0.2247) did not and is printed
-  unused. The Model view tab shows the calibration bins and the record
-  behind the odds by tokenless age (record rate 31% at 0–1y rising to
-  86% at 3y+).
+  unused. The Model view tab shows the calibration bins (bins under n=10
+  merged into a neighbour and marked) and the record behind the odds by
+  tokenless age (record rate 31% at 0–1y rising to 86% at 3y+). Round 7
+  checked whether a "records a token within 2 years of listing" label
+  could be built without leakage: it cannot from this snapshot — its only
+  date is `listed_at` (when the data source began tracking the protocol),
+  no field dates the token itself, and every feature is measured at the
+  snapshot date, not at listing. The label therefore stays "records a
+  token by the snapshot date"; its known flaw is right-censoring (240 of
+  the 383 dated peers were listed under 2 years before the snapshot), and
+  the evidence panel prints that limitation in full.
 - **Implied value** = value-if-it-launches × odds. Each row also carries
-  two bands from the value model's held-out residuals — P25–P75 (51% LOO /
-  40% WF of real caps landed inside, against a 50% nominal) and P10–P90
-  (82% / 67%, against an 80% nominal) — a rank range from 100 seeded
+  two bands calibrated on the value model's walk-forward residuals
+  (conformal-style, since round 7; they were leave-one-out-calibrated
+  through round 6) — P25–P75 ×0.35–×6.99 (59% LOO / 52% WF of real caps
+  landed inside, against a 50% nominal) and P10–P90 ×0.04–×18.34
+  (89% / 83%, against an 80% nominal); the evidence panel prints the
+  nominal-vs-LOO-vs-WF coverage table for both bands — a rank range from 100 seeded
   refits of both models, and a **dual ranking**: every row shows its value
   rank beside its implied rank, and the page recomputes both orderings as
   an integrity check. Sign-hold rates from the same 100 refits are printed
