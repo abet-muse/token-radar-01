@@ -55,6 +55,14 @@ header.hero.compact .lede { font-size: 14px; }
   padding: 10px 14px; margin-bottom: 10px; font-size: 13px; color: var(--muted);
 }
 .fact b { color: var(--ink); font-size: 14px; margin-right: 4px; }
+.catbar {
+  display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: baseline;
+  background: var(--panel); border: 1px solid var(--gold); border-radius: var(--radius);
+  padding: 10px 14px; margin-bottom: 10px; font-size: 13px; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.catbar .fact b { color: var(--gold); }
+.stat .num, .modelgrid .cell .v, .filters .count { font-variant-numeric: tabular-nums; }
 .chart { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px 10px; }
 .chart h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
 .chartcols { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 36px; }
