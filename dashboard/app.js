@@ -28,6 +28,7 @@
   });
   var MODEL = DATA.model;
   var WATCH = {};
+  (DATA.watchlist || []).forEach(function (s) { WATCH[s] = true; });
   var app = document.getElementById('board');
   var state = { q: '', category: 'all', chain: 'all', watchlist: false, tab: 'pre-token', sort: 'implied', dir: -1, selected: null, page: 1 };
   var PER_PAGE = 25;
@@ -195,7 +196,7 @@
   }
 
   function renderHero() {
-    var header = el('header', { class: 'hero' });
+    var header = el('header', { class: state.selected ? 'hero compact' : 'hero' });
     header.appendChild(el('p', { class: 'eyebrow', text: 'Token Radar · radar-2 · snapshot ' + DATA.as_of }));
     header.appendChild(el('h1', { text: 'Which pre-token protocol is worth farming next?' }));
     var lede = el('p', { class: 'lede' });
@@ -203,6 +204,7 @@
     lede.appendChild(el('b', { text: DATA.board_size + ' protocols' }));
     lede.appendChild(document.createTextNode(' that record no token yet, ranked by what a launch would be worth. The value is a comparables model: each protocol\u2019s TVL times the median market-cap / TVL of the live tokens in its own category, then its 7-day growth, its age with no token, and how many chains it runs on. Click any row for the model and the farm plan.'));
     header.appendChild(lede);
+    if (state.selected) return header;
     var stats = el('div', { class: 'stats' });
     var top = ROWS[0];
     stats.appendChild(el('div', { class: 'stat' }, el('span', { class: 'num', text: '' + DATA.board_size }), el('span', { class: 'lbl', text: 'protocols ranked' })));
@@ -212,6 +214,50 @@
     stats.appendChild(el('div', { class: 'stat' }, el('span', { class: 'num', text: '' + DATA.live_size }), el('span', { class: 'lbl', text: 'live tokens set aside' })));
     header.appendChild(stats);
     return header;
+  }
+
+  function renderOverview() {
+    var wrap = el('section', { class: 'overview', 'aria-label': 'Board overview' });
+    var total = 0, growers = 0, catSum = {};
+    ROWS.forEach(function (r) {
+      total += r.implied_value_usd;
+      if (r.change_7d !== null && r.change_7d > 0) growers++;
+      var c = r.category || 'Uncategorised';
+      catSum[c] = (catSum[c] || 0) + r.implied_value_usd;
+    });
+    var sorted = ROWS.map(function (r) { return r.implied_value_usd; }).sort(function (a, b) { return a - b; });
+    var median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+    var topCat = Object.keys(catSum).sort(function (a, b) { return catSum[b] - catSum[a]; })[0];
+    var facts = el('div', { class: 'facts' });
+    facts.appendChild(el('span', { class: 'fact' }, el('b', { text: fmtUsd(total) }), ' total implied value across the board'));
+    facts.appendChild(el('span', { class: 'fact' }, el('b', { text: fmtUsd(median) }), ' median protocol'));
+    facts.appendChild(el('span', { class: 'fact' }, el('b', { text: growers + ' of ' + ROWS.length }), ' growing over 7 days'));
+    facts.appendChild(el('span', { class: 'fact' }, el('b', { text: topCat || 'n/a' }), ' largest category by implied value (' + fmtUsd(catSum[topCat] || 0) + ')'));
+    facts.appendChild(el('span', { class: 'fact' }, el('b', { text: DATA.as_of }), ' sealed snapshot date — no live prices'));
+    wrap.appendChild(facts);
+    var chart = el('div', { class: 'chart' });
+    chart.appendChild(el('h2', { text: 'Top 10 by implied value' }));
+    var top = ROWS.slice(0, 10);
+    var max = top.length ? top[0].implied_value_usd : 1;
+    var cols = el('div', { class: 'chartcols' });
+    [top.slice(0, 5), top.slice(5, 10)].forEach(function (group) {
+      var col = el('div', { class: 'chartcol' });
+      group.forEach(function (r) {
+        var rowEl = el('button', { class: 'barrow', onclick: function () { state.selected = r.slug; writeHash(); render(); } });
+        rowEl.appendChild(el('span', { class: 'barname', text: '#' + r.rank + ' ' + r.name }));
+        var track = el('span', { class: 'bartrack' });
+        var fill = el('span', { class: 'barfill' });
+        fill.style.width = Math.max(2, Math.round((r.implied_value_usd / max) * 100)) + '%';
+        track.appendChild(fill);
+        rowEl.appendChild(track);
+        rowEl.appendChild(el('span', { class: 'barval', text: fmtUsd(r.implied_value_usd) }));
+        col.appendChild(rowEl);
+      });
+      cols.appendChild(col);
+    });
+    chart.appendChild(cols);
+    wrap.appendChild(chart);
+    return wrap;
   }
 
   function renderTabs() {
@@ -274,7 +320,15 @@
     var chg = el('td', { class: 'num ' + (r.change_7d === null ? '' : r.change_7d >= 0 ? 'up' : 'down'), text: fmtPct(r.change_7d) });
     tr.appendChild(chg);
     tr.appendChild(el('td', { class: 'num', text: fmtAge(r.age_days) }));
-    tr.appendChild(el('td', { class: 'num implied', text: fmtUsd(r.implied_value_usd) }));
+    var imp = el('td', { class: 'num implied' });
+    imp.appendChild(el('span', { text: fmtUsd(r.implied_value_usd) }));
+    var topImp = ROWS.length ? ROWS[0].implied_value_usd : 1;
+    var bar = el('span', { class: 'impbar' });
+    var fill = el('span', { class: 'impfill' });
+    fill.style.width = Math.max(3, Math.round((r.implied_value_usd / topImp) * 100)) + '%';
+    bar.appendChild(fill);
+    imp.appendChild(bar);
+    tr.appendChild(imp);
     tr.appendChild(el('td', { class: 'num', text: '×' + r.multiple.toFixed(3) }));
     return tr;
   }
@@ -339,6 +393,38 @@
     grid.appendChild(el('div', { class: 'cell' }, el('span', { class: 'v', text: '×' + mults.maturityMult.toFixed(3) }), el('span', { class: 'k', text: 'maturity × (' + fmtAge(row.age_days) + ' with no token)' })));
     grid.appendChild(el('div', { class: 'cell' }, el('span', { class: 'v', text: '×' + mults.breadthMult.toFixed(3) }), el('span', { class: 'k', text: 'breadth × (' + (row.chains || []).length + ' chains)' })));
     box.appendChild(grid);
+    // The model as a waterfall: base value, then each multiplier's step to the implied value.
+    var base = row.tvl_usd * row.multiple;
+    var stages = [
+      ['TVL × category multiple', base],
+      ['× growth ' + mults.growthMult.toFixed(3), base * mults.growthMult],
+      ['× maturity ' + mults.maturityMult.toFixed(3), base * mults.growthMult * mults.maturityMult],
+      ['× breadth ' + mults.breadthMult.toFixed(3) + ' = implied', row.implied_value_usd]
+    ];
+    var wf = el('div', { class: 'waterfall' });
+    wf.appendChild(el('h3', { text: 'How the value is built' }));
+    stages.forEach(function (s, i) {
+      var line = el('div', { class: 'wfrow' });
+      line.appendChild(el('span', { class: 'wflabel', text: s[0] }));
+      var track = el('span', { class: 'wftrack' });
+      var fill = el('span', { class: i === stages.length - 1 ? 'wffill final' : 'wffill' });
+      fill.style.width = Math.max(2, Math.round((s[1] / base) * 100)) + '%';
+      track.appendChild(fill);
+      line.appendChild(track);
+      line.appendChild(el('span', { class: 'wfval', text: fmtUsd(Math.round(s[1])) }));
+      wf.appendChild(line);
+    });
+    box.appendChild(wf);
+    // The farm plan at a glance: the same derivation the steps below spell out.
+    var capital = capitalFor(row);
+    var hold = holdDaysFor(row.age_days);
+    var gas = gasFor(chainOf(row));
+    var chips = el('div', { class: 'chips' });
+    chips.appendChild(el('span', { class: 'chip' }, el('b', { text: '$' + capital }), ' capital to start'));
+    chips.appendChild(el('span', { class: 'chip' }, el('b', { text: gas.replace('about ', '') }), ' per transaction on ' + chainOf(row)));
+    chips.appendChild(el('span', { class: 'chip' }, el('b', { text: hold + ' days' }), ' minimum hold'));
+    chips.appendChild(el('span', { class: 'chip' }, el('b', { text: '~35 min' }), ' setup + weekly upkeep, then the hold'));
+    box.appendChild(chips);
     box.appendChild(el('h3', { text: 'How to farm it' }));
     var steps = el('ol', { class: 'steps' });
     farmSteps(row).forEach(function (s) {
@@ -415,6 +501,7 @@
     else {
       var detail = renderDetail();
       if (detail) app.appendChild(detail);
+      else if (!state.q && state.category === 'all' && state.chain === 'all' && !state.watchlist) app.appendChild(renderOverview());
       app.appendChild(renderFilters());
       var wrap = el('div', { id: 'tablewrap' });
       app.appendChild(wrap);
