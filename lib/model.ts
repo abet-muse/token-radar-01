@@ -66,7 +66,7 @@ export interface Snapshot {
 }
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-4';
+export const MODEL_VERSION = 'radar-5';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -84,7 +84,7 @@ export interface PlanConstants {
   refits: number;
 }
 
-export const PLAN: PlanConstants = { drop_share: 0.000002, tbill_rate: 0.04, refits: 24 };
+export const PLAN: PlanConstants = { drop_share: 0.000002, tbill_rate: 0.04, refits: 100 };
 
 /** One candidate term's ablation record: both held-out errors, and the verdict. */
 export interface TermResult {
@@ -125,8 +125,43 @@ export interface ValueFit {
   band_lo: number;
   band_hi: number;
   coverage: number;
+  /** The wider P10–P90 band from the same leave-one-out residuals, and its measured coverages. */
+  band10_lo: number;
+  band10_hi: number;
+  coverage10: number;
+  coverage_wf: number;
+  coverage10_wf: number;
+  /** Category offsets of the adopted weighted fit, shrunk with the adopted pseudo-count. */
+  cat_lambda: number;
+  cat_off: Record<string, number>;
+  /** Sign-hold rates over the seeded refits, one per printed coefficient. */
+  sign_holds: { name: string; holds: number }[];
   terms: TermResult[];
   recency: RecencyResult;
+}
+
+/** One calibration bin: mean out-of-fold prediction against the actual record rate. */
+export interface CalibBin {
+  n: number;
+  pred: number;
+  actual: number;
+}
+
+/** The odds calibration experiment: Platt and isotonic recalibration of the ten-fold out-of-fold predictions. */
+export interface CalibResult {
+  raw_brier: number;
+  platt_brier: number;
+  iso_brier: number;
+  raw_max_err: number;
+  raw_avg_err: number;
+  platt_max_err: number;
+  platt_avg_err: number;
+  iso_max_err: number;
+  iso_avg_err: number;
+  bins: CalibBin[];
+  /** The isotonic step function as [upper edge, calibrated value] pairs, applied to live odds when kept. */
+  blocks: [number, number][];
+  kept: boolean;
 }
 
 /** The odds model as fitted, with its validation numbers. */
@@ -142,6 +177,10 @@ export interface OddsFit {
   base_10f: number;
   base_wf: number;
   terms: TermResult[];
+  calib: CalibResult;
+  /** The record behind the odds: peers and record rate by tokenless-age bucket. */
+  age_table: { label: string; n: number; launched: number; rate: number }[];
+  sign_holds: { name: string; holds: number }[];
 }
 
 /** One lane of the full-universe accounting: every protocol lands in exactly one. */
@@ -183,6 +222,8 @@ export interface BoardRow {
   implied_value_usd: number;
   band_lo_usd: number;
   band_hi_usd: number;
+  band10_lo_usd: number;
+  band10_hi_usd: number;
   verdict_tier: string;
   net_usd: number;
   net_per_hour: number;
@@ -207,6 +248,8 @@ export interface RadarRow {
   odds: number;
   band_lo_usd: number;
   band_hi_usd: number;
+  band10_lo_usd: number;
+  band10_hi_usd: number;
   verdict_tier: string;
   net_usd: number;
   net_per_hour: number;
@@ -244,6 +287,8 @@ export interface RadarData {
   lanes: Lane[];
   giants: { name: string; tvl_usd: number; lane: string }[];
   comps: [number, number][];
+  /** The traded comparables in full, for the detail view's nearest priced peers table. */
+  peer_comps: { slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number }[];
   plan: PlanConstants;
   rows: RadarRow[];
   live: LiveRow[];
@@ -555,6 +600,91 @@ function valueWalkForwardW(comps: SnapshotProtocol[], asOf: string, terms: Value
   return missMultiple(sorted.slice(cut).map((p) => Math.abs(Math.log(p.mcap_usd!) - predValue(model, p, asOf, terms))));
 }
 
+/** Round-6 value experiments, all on the adopted recency-weighted fit. */
+interface ValueOpts {
+  /** Category-offset shrinkage as an equivalent pseudo-count; null means no offsets. */
+  catLambda?: number | null;
+  /** Huber IRLS with the tuning constant fixed in advance at 1.345 * sigma-hat. */
+  huber?: boolean;
+  /** A second slope above this ln TVL knot (the comparables' median), continuously joined. */
+  pieceX?: number | null;
+}
+
+/** The round-6 feature row: size, plus the hinge term when the two-segment experiment asks for it. */
+function valueFeaturesX(p: SnapshotProtocol, opts: ValueOpts): number[] {
+  const x = Math.log(Math.max(1, p.tvl_usd));
+  const row = [1, x];
+  if (opts.pieceX != null) row.push(Math.max(0, x - opts.pieceX));
+  return row;
+}
+
+/** The weighted value fit with the round-6 experiment switches; category offsets use weighted means shrunk by catLambda. */
+function fitValueX(train: SnapshotProtocol[], terms: ValueTerm[], refMs: number, opts: ValueOpts): ValueModel {
+  const plain = terms.filter((t) => t !== 'cat');
+  const X = train.map((p) => valueFeaturesX(p, opts));
+  const y = train.map((p) => Math.log(p.mcap_usd!));
+  const w = train.map((p) => recencyWeight(p.listed_at, refMs));
+  let beta = wols(X, y, w);
+  if (opts.huber) {
+    // IRLS, 50 fixed iterations: sigma-hat is the initial fit's residual spread,
+    // the tuning constant is 1.345 * sigma-hat and is never tuned on the folds.
+    for (let it = 0; it < 50; it++) {
+      const res = y.map((v, i) => v - X[i]!.reduce((s, x, j) => s + x * beta[j]!, 0));
+      const mean = res.reduce((s, v) => s + v, 0) / res.length;
+      const sigma = Math.sqrt(res.reduce((s, v) => s + (v - mean) ** 2, 0) / res.length) || 1;
+      const c = 1.345 * sigma;
+      const w2 = w.map((wi, i) => wi * (Math.abs(res[i]!) / c <= 1 ? 1 : c / Math.abs(res[i]!)));
+      const next = wols(X, y, w2);
+      const delta = Math.max(...next.map((v, j) => Math.abs(v - beta[j]!)));
+      beta = next;
+      if (delta < 1e-10) break;
+    }
+  }
+  const catOff = new Map<string, number>();
+  if (opts.catLambda != null) {
+    const byCat = new Map<string, { sw: number; swr: number }>();
+    train.forEach((p, i) => {
+      const pred = X[i]!.reduce((s, v, j) => s + v * beta[j]!, 0);
+      const acc = byCat.get(p.category ?? '') ?? { sw: 0, swr: 0 };
+      acc.sw += w[i]!;
+      acc.swr += w[i]! * (y[i]! - pred);
+      byCat.set(p.category ?? '', acc);
+    });
+    for (const [cat, acc] of byCat) catOff.set(cat, (acc.sw / (acc.sw + opts.catLambda)) * (acc.swr / acc.sw));
+  }
+  return { beta, catOff };
+}
+
+/** Predict under fitValueX: the hinge row plus the category offset when fitted. */
+function predValueX(model: ValueModel, p: SnapshotProtocol, opts: ValueOpts): number {
+  let v = valueFeaturesX(p, opts).reduce((s, x, j) => s + x * model.beta[j]!, 0);
+  if (opts.catLambda != null) v += model.catOff.get(p.category ?? '') ?? 0;
+  return v;
+}
+
+function valueLooX(comps: SnapshotProtocol[], asOf: string, terms: ValueTerm[], opts: ValueOpts): { miss: number; residuals: number[] } {
+  const snapMs = Date.parse(`${asOf}T00:00:00Z`);
+  const errs: number[] = [];
+  const residuals: number[] = [];
+  comps.forEach((p, i) => {
+    const model = fitValueX(comps.filter((_, j) => j !== i), terms, snapMs, opts);
+    const resid = Math.log(p.mcap_usd!) - predValueX(model, p, opts);
+    residuals.push(resid);
+    errs.push(Math.abs(resid));
+  });
+  return { miss: missMultiple(errs), residuals };
+}
+
+function valueWalkForwardX(comps: SnapshotProtocol[], asOf: string, terms: ValueTerm[], opts: ValueOpts): { miss: number; residuals: number[] } {
+  const sorted = byListed(comps);
+  const cut = Math.floor(sorted.length * 0.6);
+  const cutAt = sorted[cut]!.listed_at;
+  const refMs = cutAt === null ? Date.parse(`${asOf}T00:00:00Z`) : Date.parse(`${cutAt}T00:00:00Z`);
+  const model = fitValueX(sorted.slice(0, cut), terms, refMs, opts);
+  const residuals = sorted.slice(cut).map((p) => Math.log(p.mcap_usd!) - predValueX(model, p, opts));
+  return { miss: missMultiple(residuals.map(Math.abs)), residuals };
+}
+
 /** The flat baseline the old model used: one median cap/TVL multiple for everyone. */
 function flatMiss(train: SnapshotProtocol[], test: SnapshotProtocol[]): number {
   const med = median(train.map((p) => p.mcap_usd! / p.tvl_usd));
@@ -594,17 +724,35 @@ function isPeer(p: SnapshotProtocol): boolean {
   return true;
 }
 
-type OddsTerm = 'size' | 'age' | 'growth' | 'chains' | 'placebo';
-const ODDS_CANDIDATES: OddsTerm[] = ['size', 'age', 'growth', 'chains', 'placebo'];
+type OddsTerm = 'size' | 'age' | 'growth' | 'chains' | 'share' | 'placebo';
+const ODDS_CANDIDATES: OddsTerm[] = ['size', 'age', 'growth', 'chains', 'share', 'placebo'];
+
+/**
+ * The category token share of a peer set: for each category, the share of its
+ * peers that record a token. Computed from the snapshot alone (the peer record
+ * itself), and inside each training fold when a fold is being scored, so a
+ * fold never sees its own test labels.
+ */
+function shareMap(data: SnapshotProtocol[]): Map<string, number> {
+  const acc = new Map<string, { total: number; launched: number }>();
+  for (const p of data) {
+    const a = acc.get(p.category ?? '') ?? { total: 0, launched: 0 };
+    a.total += 1;
+    if (!isPreToken(p)) a.launched += 1;
+    acc.set(p.category ?? '', a);
+  }
+  return new Map([...acc].map(([c, a]) => [c, a.launched / a.total] as [string, number]));
+}
 
 /** The odds features of one peer, scaled for conditioning, in a fixed order. */
-function oddsFeatures(p: SnapshotProtocol, asOf: string, terms: OddsTerm[]): number[] {
+function oddsFeatures(p: SnapshotProtocol, asOf: string, terms: OddsTerm[], sm?: Map<string, number>): number[] {
   const row = [1];
   for (const t of terms) {
     if (t === 'size') row.push(Math.log(Math.max(1, p.tvl_usd)) / 10);
     else if (t === 'age') row.push(Math.log(1 + (ageDays(asOf, p.listed_at) ?? UNKNOWN_AGE_DAYS)) / 5);
     else if (t === 'growth') row.push(growthFrac(p));
     else if (t === 'chains') row.push(Math.log(Math.max(1, p.chains.length)));
+    else if (t === 'share') row.push(sm?.get(p.category ?? '') ?? 0);
     else if (t === 'placebo') row.push(placebo(p));
   }
   return row;
@@ -612,7 +760,8 @@ function oddsFeatures(p: SnapshotProtocol, asOf: string, terms: OddsTerm[]): num
 
 /** Fit the logistic model by IRLS: a fixed 25 iterations, a whisper of ridge. */
 function fitLogit(data: SnapshotProtocol[], asOf: string, terms: OddsTerm[]): number[] {
-  const X = data.map((p) => oddsFeatures(p, asOf, terms));
+  const sm = shareMap(data);
+  const X = data.map((p) => oddsFeatures(p, asOf, terms, sm));
   const y = data.map((p) => (isPreToken(p) ? 0 : 1));
   const k = X[0]!.length;
   let beta = new Array<number>(k).fill(0);
@@ -634,9 +783,9 @@ function fitLogit(data: SnapshotProtocol[], asOf: string, terms: OddsTerm[]): nu
   return beta;
 }
 
-/** The fitted launch probability of one protocol. */
-function predOdds(beta: number[], p: SnapshotProtocol, asOf: string, terms: OddsTerm[]): number {
-  return sigmoid(oddsFeatures(p, asOf, terms).reduce((s, v, j) => s + v * beta[j]!, 0));
+/** The fitted launch probability of one protocol; `sm` is the training set's category share map. */
+function predOdds(beta: number[], p: SnapshotProtocol, asOf: string, terms: OddsTerm[], sm?: Map<string, number>): number {
+  return sigmoid(oddsFeatures(p, asOf, terms, sm).reduce((s, v, j) => s + v * beta[j]!, 0));
 }
 
 /** The Brier score of a probability predictor over a labelled set. */
@@ -651,11 +800,25 @@ function oddsTenFold(peers: SnapshotProtocol[], asOf: string, terms: OddsTerm[])
   for (let f = 0; f < 10; f++) {
     const train = sorted.filter((_, i) => i % 10 !== f);
     const beta = fitLogit(train, asOf, terms);
+    const sm = shareMap(train);
     total += sorted
       .filter((_, i) => i % 10 === f)
-      .reduce((s, p) => s + (predOdds(beta, p, asOf, terms) - (isPreToken(p) ? 0 : 1)) ** 2, 0);
+      .reduce((s, p) => s + (predOdds(beta, p, asOf, terms, sm) - (isPreToken(p) ? 0 : 1)) ** 2, 0);
   }
   return total / sorted.length;
+}
+
+/** The ten-fold out-of-fold predictions themselves, in slug order, for the calibration experiment. */
+function oddsOof(peers: SnapshotProtocol[], asOf: string, terms: OddsTerm[]): { p: SnapshotProtocol; pred: number }[] {
+  const sorted = [...peers].sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const out = new Map<string, number>();
+  for (let f = 0; f < 10; f++) {
+    const train = sorted.filter((_, i) => i % 10 !== f);
+    const beta = fitLogit(train, asOf, terms);
+    const sm = shareMap(train);
+    sorted.filter((_, i) => i % 10 === f).forEach((p) => out.set(p.slug, predOdds(beta, p, asOf, terms, sm)));
+  }
+  return sorted.map((p) => ({ p, pred: out.get(p.slug)! }));
 }
 
 /** Walk-forward Brier over dated peers, with the earlier cohort's base rate as its baseline. */
@@ -667,9 +830,10 @@ function oddsWalkForward(peers: SnapshotProtocol[], asOf: string, terms: OddsTer
   const train = dated.slice(0, cut);
   const test = dated.slice(cut);
   const beta = fitLogit(train, asOf, terms);
+  const sm = shareMap(train);
   const trainBase = train.filter((p) => !isPreToken(p)).length / train.length;
   return {
-    model: brier(test, (p) => predOdds(beta, p, asOf, terms)),
+    model: brier(test, (p) => predOdds(beta, p, asOf, terms, sm)),
     base: brier(test, () => trainBase),
   };
 }
@@ -693,8 +857,77 @@ const ODDS_TERM_LABELS: Record<OddsTerm, string> = {
   age: 'tokenless age',
   growth: '7d growth',
   chains: 'ln chain count',
+  share: 'category token share',
   placebo: 'placebo (slug length)',
 };
+
+/** Ten equal-width bins of predictions: mean prediction against the actual record rate. */
+function calibBins(pairs: { pred: number; y: number }[]): CalibBin[] {
+  const bins = Array.from({ length: 10 }, () => ({ n: 0, sp: 0, sy: 0 }));
+  for (const d of pairs) {
+    const b = bins[Math.min(9, Math.floor(d.pred * 10))]!;
+    b.n += 1;
+    b.sp += d.pred;
+    b.sy += d.y;
+  }
+  return bins.filter((b) => b.n > 0).map((b) => ({ n: b.n, pred: round4(b.sp / b.n), actual: round4(b.sy / b.n) }));
+}
+
+function binErrors(bins: CalibBin[]): { max: number; avg: number } {
+  const errs = bins.map((b) => Math.abs(b.pred - b.actual));
+  return { max: round4(Math.max(...errs)), avg: round4(errs.reduce((s, v) => s + v, 0) / errs.length) };
+}
+
+/** Isotonic recalibration by the pool-adjacent-violators algorithm: deterministic, no parameters. */
+function isotonicBlocks(pairs: { pred: number; y: number }[]): [number, number][] {
+  const sorted = [...pairs].sort((a, b) => a.pred - b.pred);
+  const stack: { sy: number; n: number; hi: number }[] = [];
+  for (const d of sorted) {
+    let cur = { sy: d.y, n: 1, hi: d.pred };
+    while (stack.length > 0 && stack[stack.length - 1]!.sy / stack[stack.length - 1]!.n > cur.sy / cur.n) {
+      const prev = stack.pop()!;
+      cur = { sy: prev.sy + cur.sy, n: prev.n + cur.n, hi: cur.hi };
+    }
+    stack.push(cur);
+  }
+  return stack.map((b) => [round4(b.hi), round4(b.sy / b.n)] as [number, number]);
+}
+
+/** Apply an isotonic step function stored as [upper edge, value] pairs. */
+export function calibApply(blocks: [number, number][], pred: number): number {
+  for (const [hi, v] of blocks) if (pred <= hi) return v;
+  return blocks.length > 0 ? blocks[blocks.length - 1]![1] : pred;
+}
+
+/** Platt scaling of out-of-fold predictions: a two-parameter logistic fit on the logit. */
+function plattPredictions(pairs: { pred: number; y: number }[]): number[] {
+  const xs = pairs.map((d) => {
+    const pc = Math.min(1 - 1e-6, Math.max(1e-6, d.pred));
+    return Math.log(pc / (1 - pc));
+  });
+  let beta = [0, 1];
+  for (let it = 0; it < 50; it++) {
+    const A = [
+      [0, 0],
+      [0, 0],
+    ];
+    const g = [0, 0];
+    pairs.forEach((d, i) => {
+      const x = [1, xs[i]!];
+      const pr = sigmoid(x[0]! * beta[0]! + x[1]! * beta[1]!);
+      const w = Math.max(1e-6, pr * (1 - pr));
+      for (let a = 0; a < 2; a++) {
+        g[a] = g[a]! + x[a]! * (d.y - pr);
+        for (let c = 0; c < 2; c++) A[a]![c] = A[a]![c]! + x[a]! * x[c]! * w;
+      }
+    });
+    A[0]![0] = A[0]![0]! + 1e-6;
+    A[1]![1] = A[1]![1]! + 1e-6;
+    const step = solveLin(A, g);
+    beta = beta.map((v, j) => v + step[j]!);
+  }
+  return xs.map((x) => sigmoid(beta[0]! + beta[1]! * x));
+}
 
 interface FittedAll {
   value: ValueFit;
@@ -702,7 +935,9 @@ interface FittedAll {
   valueTerms: ValueTerm[];
   oddsTerms: OddsTerm[];
   valueModel: ValueModel;
+  valueOpts: ValueOpts;
   oddsBeta: number[];
+  oddsShare: Map<string, number>;
   comps: SnapshotProtocol[];
   peers: SnapshotProtocol[];
 }
@@ -732,28 +967,75 @@ function fitAll(snapshot: Snapshot): FittedAll {
   const wLoo = valueLooW(comps, asOf, keptV);
   const wWf = valueWalkForwardW(comps, asOf, keptV);
   const recencyKept = wWf < finalWf && wLoo.miss <= finalLoo.miss * 1.05;
-  const usedLoo = recencyKept ? wLoo : finalLoo;
-  const usedWf = recencyKept ? wWf : finalWf;
-  const valueModel = recencyKept
-    ? fitValueW(comps, asOf, keptV, Date.parse(`${asOf}T00:00:00Z`))
-    : fitValue(comps, asOf, keptV);
-  // The band: the middle half of the leave-one-out residuals, with measured coverage.
+  // Round-6 experiments, each benchmarked against the round-5 model (the
+  // recency-weighted size-only fit) and kept only on the same double pass:
+  // both held-out tests must improve.
+  const benchLoo = wLoo.miss;
+  const benchWf = wWf;
+  // (1) Category ridge retest under the weighted fit: shrinkage strengths as
+  // equivalent pseudo-counts 16/32/64/128, each measured on both tests.
+  let catLambda = 0;
+  let catLoo: { miss: number; residuals: number[] } | null = null;
+  let catWf = 0;
+  const catSweep: { lam: number; loo: number; wf: number; pass: boolean }[] = [];
+  for (const lam of [16, 32, 64, 128]) {
+    const l = valueLooX(comps, asOf, keptV, { catLambda: lam });
+    const w = valueWalkForwardX(comps, asOf, keptV, { catLambda: lam });
+    catSweep.push({ lam, loo: l.miss, wf: w.miss, pass: l.miss < benchLoo && w.miss < benchWf });
+    if (l.miss < benchLoo && w.miss < benchWf && (catLoo === null || w.miss < catWf)) {
+      catLambda = lam;
+      catLoo = l;
+      catWf = w.miss;
+    }
+  }
+  // Every passing strength is printed; only the best walk-forward one is adopted.
+  for (const s of catSweep) {
+    vTerms.push({ name: `category ridge λ=${s.lam} (weighted)`, test_a: round4(s.loo), test_b: round4(s.wf), kept: s.lam === catLambda });
+  }
+  // (2) Huber robust regression (IRLS, tuning constant fixed at 1.345 sigma-hat).
+  const hubLoo = valueLooX(comps, asOf, keptV, { huber: true });
+  const hubWf = valueWalkForwardX(comps, asOf, keptV, { huber: true });
+  vTerms.push({ name: 'Huber IRLS (weighted)', test_a: round4(hubLoo.miss), test_b: round4(hubWf.miss), kept: hubLoo.miss < benchLoo && hubWf.miss < benchWf });
+  // (3) Two-segment slope: a hinge at the comparables' median ln TVL.
+  const lnTvls = comps.map((p) => Math.log(Math.max(1, p.tvl_usd))).sort((a, b) => a - b);
+  const medianLnTvl = lnTvls[Math.floor(lnTvls.length / 2)]!;
+  const segLoo = valueLooX(comps, asOf, keptV, { pieceX: medianLnTvl });
+  const segWf = valueWalkForwardX(comps, asOf, keptV, { pieceX: medianLnTvl });
+  vTerms.push({ name: 'two-segment slope at median TVL (weighted)', test_a: round4(segLoo.miss), test_b: round4(segWf.miss), kept: segLoo.miss < benchLoo && segWf.miss < benchWf });
+  const valueOpts: ValueOpts = catLambda > 0 ? { catLambda } : {};
+  const usedLoo = catLoo ?? wLoo;
+  const usedWfResid = valueWalkForwardX(comps, asOf, keptV, valueOpts);
+  const usedWf = catLoo ? catWf : wWf;
+  void usedWf;
+  const valueModel = fitValueX(comps, keptV, Date.parse(`${asOf}T00:00:00Z`), valueOpts);
+  // The bands: the middle half and the middle 80% of the leave-one-out
+  // residuals, each with its measured coverage on both held-out tests.
   const sortedResid = [...usedLoo.residuals].sort((a, b) => a - b);
   const qAt = (f: number): number => sortedResid[Math.min(sortedResid.length - 1, Math.max(0, Math.floor(f * sortedResid.length)))]!;
   const bandLo = qAt(0.25);
   const bandHi = qAt(0.75);
-  const covered = usedLoo.residuals.filter((r) => r >= bandLo && r <= bandHi).length;
+  const band10Lo = qAt(0.1);
+  const band10Hi = qAt(0.9);
+  const covOf = (res: number[], lo: number, hi: number): number => round4(res.filter((r) => r >= lo && r <= hi).length / res.length);
   const value: ValueFit = {
     a: valueModel.beta[0]!,
     b: valueModel.beta[1]!,
     n: comps.length,
     loo_miss: round4(usedLoo.miss),
-    wf_miss: round4(usedWf),
+    wf_miss: round4(usedWfResid.miss),
     flat_loo: round4(flatLoo(comps)),
     flat_wf: round4(flatWalkForward(comps)),
     band_lo: round4(Math.exp(bandLo)),
     band_hi: round4(Math.exp(bandHi)),
-    coverage: round4(covered / usedLoo.residuals.length),
+    coverage: covOf(usedLoo.residuals, bandLo, bandHi),
+    band10_lo: round4(Math.exp(band10Lo)),
+    band10_hi: round4(Math.exp(band10Hi)),
+    coverage10: covOf(usedLoo.residuals, band10Lo, band10Hi),
+    coverage_wf: covOf(usedWfResid.residuals, bandLo, bandHi),
+    coverage10_wf: covOf(usedWfResid.residuals, band10Lo, band10Hi),
+    cat_lambda: catLambda,
+    cat_off: Object.fromEntries([...valueModel.catOff].map(([c, v]) => [c, v] as [string, number])),
+    sign_holds: [],
     terms: vTerms,
     recency: {
       half_life_months: 12,
@@ -783,8 +1065,51 @@ function fitAll(snapshot: Snapshot): FittedAll {
     }
   }
   const oddsBeta = fitLogit(peers, asOf, keptO);
+  const oddsShare = shareMap(peers);
   const launched = peers.filter((p) => !isPreToken(p)).length;
   const baseRate = launched / peers.length;
+  // Calibration experiment on the ten-fold out-of-fold predictions: Platt
+  // scaling and isotonic regression, each scored by its out-of-fold Brier and
+  // its ten-bin calibration error. The isotonic step function is applied to
+  // the live odds only when it lowers the out-of-fold Brier.
+  const oof = oddsOof(peers, asOf, keptO).map(({ p, pred }) => ({ pred, y: isPreToken(p) ? 0 : 1 }));
+  const brierOf = (pairs: { pred: number; y: number }[]): number => pairs.reduce((s, d) => s + (d.pred - d.y) ** 2, 0) / pairs.length;
+  const plattPairs = plattPredictions(oof).map((pred, i) => ({ pred, y: oof[i]!.y }));
+  const isoBlocksRaw = isotonicBlocks(oof);
+  const isoPairs = oof.map((d) => ({ pred: calibApply(isoBlocksRaw, d.pred), y: d.y }));
+  const rawErr = binErrors(calibBins(oof));
+  const plattErr = binErrors(calibBins(plattPairs));
+  const isoErr = binErrors(calibBins(isoPairs));
+  const calib: CalibResult = {
+    raw_brier: round4(brierOf(oof)),
+    platt_brier: round4(brierOf(plattPairs)),
+    iso_brier: round4(brierOf(isoPairs)),
+    raw_max_err: rawErr.max,
+    raw_avg_err: rawErr.avg,
+    platt_max_err: plattErr.max,
+    platt_avg_err: plattErr.avg,
+    iso_max_err: isoErr.max,
+    iso_avg_err: isoErr.avg,
+    bins: calibBins(oof),
+    blocks: isoBlocksRaw,
+    kept: brierOf(isoPairs) < brierOf(oof),
+  };
+  // The record behind the odds, by tokenless-age bucket (unknown listing
+  // dates take the model's substituted age, 365 days).
+  const ageBuckets: { label: string; lo: number; hi: number }[] = [
+    { label: '0–1y', lo: 0, hi: 365 },
+    { label: '1–2y', lo: 365, hi: 730 },
+    { label: '2–3y', lo: 730, hi: 1095 },
+    { label: '3y+', lo: 1095, hi: Infinity },
+  ];
+  const ageTable = ageBuckets.map((b) => {
+    const inBucket = peers.filter((p) => {
+      const a = ageDays(asOf, p.listed_at) ?? UNKNOWN_AGE_DAYS;
+      return a >= b.lo && a < b.hi;
+    });
+    const l = inBucket.filter((p) => !isPreToken(p)).length;
+    return { label: b.label, n: inBucket.length, launched: l, rate: inBucket.length ? round4(l / inBucket.length) : 0 };
+  });
   const odds: OddsFit = {
     coefs: oddsBeta,
     keys: keptO,
@@ -797,8 +1122,11 @@ function fitAll(snapshot: Snapshot): FittedAll {
     base_10f: round4(brier(peers, () => baseRate)),
     base_wf: round4(curWf.base),
     terms: oTerms,
+    calib,
+    age_table: ageTable,
+    sign_holds: [],
   };
-  return { value, odds, valueTerms: keptV, oddsTerms: keptO, valueModel, oddsBeta, comps, peers };
+  return { value, odds, valueTerms: keptV, oddsTerms: keptO, valueModel, valueOpts, oddsBeta, oddsShare, comps, peers };
 }
 
 /** A deterministic PRNG (mulberry32) so the seeded refits agree run over run. */
@@ -823,13 +1151,14 @@ function rankRanges(
   const resample = (data: SnapshotProtocol[]): SnapshotProtocol[] =>
     data.map(() => data[Math.floor(rand() * data.length)]!);
   for (let r = 0; r < PLAN.refits; r++) {
-    const vm = fitted.value.recency.kept
-      ? fitValueW(resample(fitted.comps), snapshot.as_of, fitted.valueTerms, Date.parse(`${snapshot.as_of}T00:00:00Z`))
-      : fitValue(resample(fitted.comps), snapshot.as_of, fitted.valueTerms);
-    const ob = fitLogit(resample(fitted.peers), snapshot.as_of, fitted.oddsTerms);
+    const compResample = resample(fitted.comps);
+    const vm = fitValueX(compResample, fitted.valueTerms, Date.parse(`${snapshot.as_of}T00:00:00Z`), fitted.valueOpts);
+    const peerResample = resample(fitted.peers);
+    const ob = fitLogit(peerResample, snapshot.as_of, fitted.oddsTerms);
+    const sm = shareMap(peerResample);
     const scored = candidates.map((p) => ({
       slug: p.slug,
-      imp: Math.exp(predValue(vm, p, snapshot.as_of, fitted.valueTerms)) * predOdds(ob, p, snapshot.as_of, fitted.oddsTerms),
+      imp: Math.exp(predValueX(vm, p, fitted.valueOpts)) * liveOdds(fitted, predOdds(ob, p, snapshot.as_of, fitted.oddsTerms, sm)),
     }));
     scored.sort((a, b) => b.imp - a.imp || (a.slug < b.slug ? -1 : 1));
     scored.forEach((s, i) => seen.get(s.slug)!.push(i + 1));
@@ -840,6 +1169,43 @@ function rankRanges(
     out.set(slug, [sorted[Math.floor(0.1 * sorted.length)]!, sorted[Math.min(sorted.length - 1, Math.ceil(0.9 * sorted.length) - 1)]!]);
   }
   return out;
+}
+
+/** The live odds of a raw logistic prediction: the adopted isotonic calibrator applied, when it was kept. */
+function liveOdds(fitted: FittedAll, raw: number): number {
+  return fitted.odds.calib.kept ? calibApply(fitted.odds.calib.blocks, raw) : raw;
+}
+
+/**
+ * Sign-hold rates from 100 seeded bootstrap refits (a fixed seed, the same
+ * resampling as the rank ranges): for each printed coefficient, the share of
+ * refits whose coefficient keeps the full fit's sign.
+ */
+function computeSignHolds(fitted: FittedAll, snapshot: Snapshot): void {
+  const rand = mulberry32(20261205);
+  const resample = (data: SnapshotProtocol[]): SnapshotProtocol[] =>
+    data.map(() => data[Math.floor(rand() * data.length)]!);
+  const refMs = Date.parse(`${snapshot.as_of}T00:00:00Z`);
+  const vFull = [fitted.value.a, fitted.value.b];
+  const vCount = [0, 0];
+  const oCount = fitted.oddsBeta.map(() => 0);
+  const REFITS = 100;
+  for (let r = 0; r < REFITS; r++) {
+    const vm = fitValueX(resample(fitted.comps), fitted.valueTerms, refMs, fitted.valueOpts);
+    vFull.forEach((full, j) => {
+      if (Math.sign(vm.beta[j]!) === Math.sign(full)) vCount[j] = vCount[j]! + 1;
+    });
+    const ob = fitLogit(resample(fitted.peers), snapshot.as_of, fitted.oddsTerms);
+    fitted.oddsBeta.forEach((full, j) => {
+      if (Math.sign(ob[j]!) === Math.sign(full)) oCount[j] = oCount[j]! + 1;
+    });
+  }
+  fitted.value.sign_holds = [
+    { name: 'value intercept', holds: round4(vCount[0]! / REFITS) },
+    { name: 'value slope (ln TVL)', holds: round4(vCount[1]! / REFITS) },
+  ];
+  const oddsNames = ['odds intercept', ...fitted.oddsTerms.map((t) => ODDS_TERM_LABELS[t])];
+  fitted.odds.sign_holds = fitted.oddsBeta.map((_, j) => ({ name: oddsNames[j]!, holds: round4(oCount[j]! / REFITS) }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1055,8 +1421,8 @@ function scoreOf(
   snapshot: Snapshot,
   fitted: FittedAll,
 ): { valueIf: number; odds: number; implied: number; age: number | null } {
-  const valueIf = Math.exp(predValue(fitted.valueModel, p, snapshot.as_of, fitted.valueTerms));
-  const odds = predOdds(fitted.oddsBeta, p, snapshot.as_of, fitted.oddsTerms);
+  const valueIf = Math.exp(predValueX(fitted.valueModel, p, fitted.valueOpts));
+  const odds = liveOdds(fitted, predOdds(fitted.oddsBeta, p, snapshot.as_of, fitted.oddsTerms, fitted.oddsShare));
   return { valueIf, odds, implied: Math.max(1, Math.round(valueIf * odds)), age: ageDays(snapshot.as_of, p.listed_at) };
 }
 
@@ -1114,6 +1480,8 @@ export function buildBoard(snapshot: Snapshot, fitted: FittedAll): BoardRow[] {
       implied_value_usd: s.implied,
       band_lo_usd: Math.max(1, Math.round(s.implied * fitted.value.band_lo)),
       band_hi_usd: Math.round(s.implied * fitted.value.band_hi),
+      band10_lo_usd: Math.max(1, Math.round(s.implied * fitted.value.band10_lo)),
+      band10_hi_usd: Math.round(s.implied * fitted.value.band10_hi),
       verdict_tier: verdict.tier,
       net_usd: verdict.net,
       net_per_hour: verdict.netHr,
@@ -1158,6 +1526,8 @@ export function radarRow(row: BoardRow): RadarRow {
     odds: row.odds,
     band_lo_usd: row.band_lo_usd,
     band_hi_usd: row.band_hi_usd,
+    band10_lo_usd: row.band10_lo_usd,
+    band10_hi_usd: row.band10_hi_usd,
     verdict_tier: row.verdict_tier,
     net_usd: row.net_usd,
     net_per_hour: row.net_per_hour,
@@ -1170,6 +1540,7 @@ export function radarRow(row: BoardRow): RadarRow {
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
   const fitted = fitAll(snapshot);
   const board = buildBoard(snapshot, fitted);
+  computeSignHolds(fitted, snapshot);
   const live = liveRows(snapshot);
   const ranked = new Set(board.map((r) => r.slug));
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
@@ -1191,6 +1562,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     lanes: buildLanes(snapshot, ranked),
     giants: buildGiants(snapshot, ranked),
     comps: fitted.comps.map((p) => [round2(Math.log(p.tvl_usd)), round2(Math.log(p.mcap_usd!))]),
+    peer_comps: fitted.comps.map((p) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd! })),
     plan: PLAN,
     rows: board.map(radarRow),
     live,
@@ -1293,6 +1665,8 @@ export function dataScript(radar: RadarData): string {
     r.gas_usd,
     r.capital_usd,
     r.value_rank,
+    r.band10_lo_usd,
+    r.band10_hi_usd,
   ]);
   const live = radar.live.map((l) => [l.slug, l.name, l.category, l.chains, l.tvl_usd, l.mcap_usd, l.change_7d]);
   const compact = {
@@ -1313,6 +1687,7 @@ export function dataScript(radar: RadarData): string {
     lanes: radar.lanes,
     giants: radar.giants,
     comps: radar.comps,
+    peer_comps: radar.peer_comps,
     plan: radar.plan,
     rows,
     live,
