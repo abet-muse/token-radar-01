@@ -36,7 +36,7 @@ The board ranks every protocol the house rule calls pre-token — the watchlist'
 products of tokens that already trade out of the ranking. Live-token protocols
 are shown apart, at the market's own values.
 
-## The model — radar-6 (current)
+## The model — radar-7 (current; the fitted model is radar-6's — round 8 audited the adoption and reworked the band presentation, and changed no fitted term)
 
 Two fitted models, multiplied — nothing is a hand-set multiplier, and no
 protocol name is ever special-cased:
@@ -54,9 +54,18 @@ protocol name is ever special-cased:
   Infra, Culture, Other — 4 sectors hold traded comparables here) at
   λ = 16/32/64/128. The macro-sector variant beat the incumbent on both
   held-out tests at every λ and was adopted at λ=16; the evidence panel
-  prints all three ways and states plainly that the ≥2% walk-forward lift
-  gate suggested for categorical expansions is not met (macro lift over
-  no offsets: 0.8%) — the house double-pass rule governed instead.
+  prints all three ways. Round 8 then audited the adoption against a
+  stricter four-part promotion gate (noise-scaled mean lift, fold sign
+  consistency, an LOO non-regression cap, λ robustness) computed on four
+  expanding-window walk-forward folds: the macro ridge meets three parts
+  (mean fold lift +1.1% vs the 0.9% noise-scaled threshold; LOO lift
+  +2.4%; positive at 4/4 strengths) and fails fold sign consistency
+  (2/4 folds, worst fold −3.4% against a −2.5% floor; per-fold lifts
+  −0.1% / −3.4% / +5.1% / +2.9%). The panel prints that verdict in full;
+  the adoption stands on the house double-pass rule that every term in
+  this model was judged by. A Huber IRLS refit — alone and over the
+  macro offsets — was also retested and rejected on the double pass
+  (walk-forward improves to ×7.04, leave-one-out regresses to ×4.69).
   Against the flat median multiple the radar-2 model used (×5.88 / ×8.76),
   the adopted fit misses by ×4.67 (leave-one-out) and ×7.10
   (walk-forward), and the board's hero card leads with the walk-forward
@@ -86,7 +95,10 @@ protocol name is ever special-cased:
   through round 6) — P25–P75 ×0.35–×6.99 (59% LOO / 52% WF of real caps
   landed inside, against a 50% nominal) and P10–P90 ×0.04–×18.34
   (89% / 83%, against an 80% nominal); the evidence panel prints the
-  nominal-vs-LOO-vs-WF coverage table for both bands — a rank range from 100 seeded
+  nominal-vs-LOO-vs-WF coverage table for both bands, and since round 8
+  every band is printed with its coverage beside it (board rows, model
+  view, evidence), including what the narrower leave-one-out bands
+  would have covered on walk-forward caps (69% for the P10–P90) — a rank range from 100 seeded
   refits of both models, and a **dual ranking**: every row shows its value
   rank beside its implied rank, and the page recomputes both orderings as
   an integrity check. Sign-hold rates from the same 100 refits are printed
