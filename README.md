@@ -36,6 +36,36 @@ The board ranks every protocol the house rule calls pre-token — the watchlist'
 products of tokens that already trade out of the ranking. Live-token protocols
 are shown apart, at the market's own values.
 
+## The model — radar-3 (current)
+
+Two fitted models, multiplied — nothing is a hand-set multiplier, and no
+protocol name is ever special-cased:
+
+- **Value if it launches:** an OLS fit of ln market cap on ln TVL over the
+  snapshot's own traded comparables (119 protocols with a usable cap):
+  ln cap = 7.788 + 0.472 · ln TVL on this snapshot. Held out, it misses by
+  ×4.82 (leave-one-out) and ×7.23 (walk-forward), against ×5.88 / ×8.76 for
+  the flat median multiple the radar-2 model used.
+- **Launch odds:** a logistic fit (IRLS) over 442 peers — every protocol the
+  ranking rule treats as a potential launcher of its own token — keeping only
+  size and tokenless age. Brier 0.225 ten-fold and 0.276 walk-forward,
+  against base-rate 0.247 / 0.303.
+- **Implied value** = value-if-it-launches × odds. Each row also carries a
+  P25–P75 band from the value model's held-out residuals (51% of real caps
+  landed inside, against a 50% nominal) and a rank range from 24 seeded
+  refits of both models.
+- **Terms earn their place:** category offsets, chain count, 7-day growth,
+  tokenless age (value) and a placebo built from the slug were each
+  ablation-tested two ways — leave-one-out or ten-fold, and walk-forward.
+  A term joins only when it lowers the held-out error in both; the rejected
+  terms are printed in the dashboard's evidence panel, not hidden.
+- **Verdicts are costed:** expected drop (odds × value-if × a 2 ppm drop
+  share) minus fees minus the deposit's T-bill yield, per row, with a farm
+  sandbox on the page that recomputes every verdict under your own plan.
+- **Full-universe accounting:** all 758 snapshot protocols sit in exactly
+  one lane on the board view, and the never-ranked giants are named with
+  their TVLs.
+
 ## Run it
 
 ```sh
@@ -50,7 +80,7 @@ byte-identical output and reaches no network.
 ## Files
 
 - `main.ts` — the entrypoint: reads the snapshot, writes the board, the data and the dossier.
-- `lib/model.ts` — the comparables model, the farm-plan derivation and the board checks.
+- `lib/model.ts` — the two fitted models (OLS size curve, IRLS logistic odds), the ablation and validation machinery, the lane accounting, the farm-plan derivation and the board checks.
 - `vendor/makefun-board.ts` — make.fun's dossier library, copied byte for byte from the kit.
 - `dashboard/` — `index.html`, `app.css`, `app.js`: the static page, no framework, no network.
 - `screenshots/` — the board, a protocol's detail view and a filtered view.
