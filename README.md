@@ -36,24 +36,32 @@ The board ranks every protocol the house rule calls pre-token — the watchlist'
 products of tokens that already trade out of the ranking. Live-token protocols
 are shown apart, at the market's own values.
 
-## The model — radar-3 (current)
+## The model — radar-4 (current)
 
 Two fitted models, multiplied — nothing is a hand-set multiplier, and no
 protocol name is ever special-cased:
 
-- **Value if it launches:** an OLS fit of ln market cap on ln TVL over the
-  snapshot's own traded comparables (119 protocols with a usable cap):
-  ln cap = 7.788 + 0.472 · ln TVL on this snapshot. Held out, it misses by
-  ×4.82 (leave-one-out) and ×7.23 (walk-forward), against ×5.88 / ×8.76 for
-  the flat median multiple the radar-2 model used.
+- **Value if it launches:** a recency-weighted OLS fit of ln market cap on
+  ln TVL over the snapshot's own traded comparables (119 protocols with a
+  usable cap): ln cap = 8.180 + 0.458 · ln TVL on this snapshot. The weights
+  came from a printed experiment, not a guess: a time-decay refit (weights
+  halving every 12 months of listing age, the half-life fixed in advance)
+  scored walk-forward ×7.16 against the unweighted fit's ×7.23 and
+  leave-one-out ×4.82 against ×4.82, so it was adopted under the stated rule
+  (walk-forward must improve, leave-one-out no more than 5% worse). Against
+  the flat median multiple the radar-2 model used (×5.88 / ×8.76), the
+  adopted fit misses by ×4.82 (leave-one-out) and ×7.16 (walk-forward).
 - **Launch odds:** a logistic fit (IRLS) over 442 peers — every protocol the
   ranking rule treats as a potential launcher of its own token — keeping only
   size and tokenless age. Brier 0.225 ten-fold and 0.276 walk-forward,
   against base-rate 0.247 / 0.303.
 - **Implied value** = value-if-it-launches × odds. Each row also carries a
   P25–P75 band from the value model's held-out residuals (51% of real caps
-  landed inside, against a 50% nominal) and a rank range from 24 seeded
-  refits of both models.
+  landed inside, against a 50% nominal), a rank range from 24 seeded refits
+  of both models, and a **dual ranking**: every row shows its value rank
+  (by value-if-it-launches alone) beside its implied rank, so the rows the
+  odds discount pushed down — big but unlikely launchers — are visible at a
+  glance, and the page recomputes both orderings as an integrity check.
 - **Terms earn their place:** category offsets, chain count, 7-day growth,
   tokenless age (value) and a placebo built from the slug were each
   ablation-tested two ways — leave-one-out or ten-fold, and walk-forward.
