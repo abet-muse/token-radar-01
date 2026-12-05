@@ -36,7 +36,7 @@ The board ranks every protocol the house rule calls pre-token — the watchlist'
 products of tokens that already trade out of the ranking. Live-token protocols
 are shown apart, at the market's own values.
 
-## The model — radar-7 (current; the fitted model is radar-6's — round 8 audited the adoption and reworked the band presentation, and changed no fitted term)
+## The model — radar-7 (current; the fitted model is radar-6's — round 8 audited the adoption and reworked the band presentation, round 9 the gate disclosure, and neither changed a fitted term)
 
 Two fitted models, multiplied — nothing is a hand-set multiplier, and no
 protocol name is ever special-cased:
@@ -63,7 +63,13 @@ protocol name is ever special-cased:
   (2/4 folds, worst fold −3.4% against a −2.5% floor; per-fold lifts
   −0.1% / −3.4% / +5.1% / +2.9%). The panel prints that verdict in full;
   the adoption stands on the house double-pass rule that every term in
-  this model was judged by. A Huber IRLS refit — alone and over the
+  this model was judged by. Round 9 reworded that panel verdict into a
+  single paragraph stating which rule governs, and added the pooled
+  out-of-fold check an external review proposed in place of fold
+  counting: across all 72 walk-forward test rows the macro fit cuts
+  the per-row error on 58% of rows (mean Δℓ +0.012), but clustered by
+  time block the one-sided paired p is 0.28 — broad, not provable at
+  block level — and the panel prints that too. A Huber IRLS refit — alone and over the
   macro offsets — was also retested and rejected on the double pass
   (walk-forward improves to ×7.04, leave-one-out regresses to ×4.69).
   Against the flat median multiple the radar-2 model used (×5.88 / ×8.76),
