@@ -184,6 +184,19 @@ export interface ValueFit {
       lam_pos: number;
       parts: boolean[];
       passed: boolean;
+      /**
+       * Round 9: the pooled out-of-fold test over the same folds — test
+       * rows pooled, how many the macro fit's per-row loss won, that
+       * share, the mean per-row loss delta, and the one-sided paired
+       * p-value with the rows clustered by their time block (cluster-
+       * robust t, df = blocks − 1). Printed whether or not it supports
+       * the adoption.
+       */
+      pool_n: number;
+      pool_pos: number;
+      pool_share: number;
+      pool_mean: number;
+      pool_p: number;
     };
   };
   /** Sign-hold rates over the seeded refits, one per printed coefficient. */
@@ -803,6 +816,94 @@ function valueWfFoldMisses(comps: SnapshotProtocol[], asOf: string, terms: Value
   return misses;
 }
 
+/**
+ * The same expanding-window folds as valueWfFoldMisses, but returning the
+ * per-row absolute log residuals of each test block instead of their miss
+ * multiples (round 9). The pooled out-of-fold test the gate prints works
+ * row by row — a fold count of 2/4 says nothing about how many individual
+ * rows each fit won — so it needs the losses themselves, not their means.
+ */
+function valueWfFoldLosses(comps: SnapshotProtocol[], asOf: string, terms: ValueTerm[], opts: ValueOpts): number[][] {
+  const sorted = byListed(comps);
+  const init = Math.floor(sorted.length * 0.4);
+  const K = 4;
+  const sizes: number[] = [];
+  let rem = sorted.length - init;
+  for (let k = 0; k < K; k++) {
+    const s = Math.ceil(rem / (K - k));
+    sizes.push(s);
+    rem -= s;
+  }
+  const folds: number[][] = [];
+  let start = init;
+  for (let k = 0; k < K; k++) {
+    const test = sorted.slice(start, start + sizes[k]!);
+    const firstAt = test[0]!.listed_at;
+    const refMs = firstAt === null ? Date.parse(`${asOf}T00:00:00Z`) : Date.parse(`${firstAt}T00:00:00Z`);
+    const model = fitValueX(sorted.slice(0, start), terms, refMs, opts);
+    folds.push(test.map((p) => Math.abs(Math.log(p.mcap_usd!) - predValueX(model, p, opts))));
+    start += sizes[k]!;
+  }
+  return folds;
+}
+
+/** Lanczos log-gamma, for the Student-t tail below. */
+function lgamma(z: number): number {
+  const c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+  if (z < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * z)) - lgamma(1 - z);
+  const w = z - 1;
+  let x = c[0]!;
+  for (let i = 1; i < 9; i++) x += c[i]! / (w + i);
+  const t = w + 7.5;
+  return 0.5 * Math.log(2 * Math.PI) + (w + 0.5) * Math.log(t) - t + Math.log(x);
+}
+
+/** Continued fraction for the incomplete beta function. */
+function betacf(a: number, b: number, x: number): number {
+  const qab = a + b;
+  const qap = a + 1;
+  const qam = a - 1;
+  let c = 1;
+  let d = 1 - (qab * x) / qap;
+  if (Math.abs(d) < 1e-300) d = 1e-300;
+  d = 1 / d;
+  let h = d;
+  for (let m = 1; m <= 200; m++) {
+    const m2 = 2 * m;
+    let aa = (m * (b - m) * x) / ((qam + m2) * (a + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < 1e-300) d = 1e-300;
+    c = 1 + aa / c;
+    if (Math.abs(c) < 1e-300) c = 1e-300;
+    d = 1 / d;
+    h *= d * c;
+    aa = (-(a + m) * (qab + m) * x) / ((a + m2) * (qap + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < 1e-300) d = 1e-300;
+    c = 1 + aa / c;
+    if (Math.abs(c) < 1e-300) c = 1e-300;
+    d = 1 / d;
+    const del = d * c;
+    h *= del;
+    if (Math.abs(del - 1) < 3e-14) break;
+  }
+  return h;
+}
+
+/** Regularized incomplete beta I_x(a, b). */
+function betai(a: number, b: number, x: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const bt = Math.exp(lgamma(a + b) - lgamma(a) - lgamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+  return x < (a + 1) / (a + b + 2) ? (bt * betacf(a, b, x)) / a : 1 - (bt * betacf(b, a, 1 - x)) / b;
+}
+
+/** One-sided upper tail P(T > t) for T ~ Student-t with df degrees of freedom. */
+function tUpperP(t: number, df: number): number {
+  const ib = betai(df / 2, 0.5, df / (df + t * t));
+  return t > 0 ? 0.5 * ib : 1 - 0.5 * ib;
+}
+
 /** The flat baseline the old model used: one median cap/TVL multiple for everyone. */
 function flatMiss(train: SnapshotProtocol[], test: SnapshotProtocol[]): number {
   const med = median(train.map((p) => p.mcap_usd! / p.tvl_usd));
@@ -1181,6 +1282,25 @@ function fitAll(snapshot: Snapshot): FittedAll {
     if (f.reduce((s, m, k) => s + (1 - m / incFolds[k]!), 0) / f.length > 0) lamPos += 1;
   }
   const gateParts = [rbar >= thr, wins >= needWins && worst >= -0.025, gateLooLift >= -0.002, lamPos >= 3];
+  // (7) Round 9: the pooled out-of-fold test. The fold count above can
+  // call the macro ridge a sign-consistency failure while it still cuts
+  // the error on most individual rows, so pool every test row of the
+  // same folds: Δℓ per row = the incumbent's per-row loss minus the
+  // macro fit's. The p-value is a one-sided paired t on the mean Δℓ
+  // with a cluster-robust (CR1) variance, clusters = the time blocks —
+  // rows inside a block share a fit and a market window, so treating
+  // all rows as independent would flatter the result.
+  const macroLosses = valueWfFoldLosses(comps, asOf, keptV, { catLambda: macroLam, catGroup: macroMap });
+  const incLosses = valueWfFoldLosses(comps, asOf, keptV, gateIncOpts);
+  const poolD: { d: number; g: number }[] = [];
+  macroLosses.forEach((fold, g) => fold.forEach((loss, i) => poolD.push({ d: incLosses[g]![i]! - loss, g })));
+  const poolN = poolD.length;
+  const poolPos = poolD.filter((x) => x.d > 0).length;
+  const poolMean = poolD.reduce((s, x) => s + x.d, 0) / poolN;
+  const poolG = macroLosses.length;
+  const blockSums = macroLosses.map((_, g) => poolD.filter((x) => x.g === g).reduce((s, x) => s + (x.d - poolMean), 0));
+  const poolSe = Math.sqrt((poolG / (poolG - 1)) * (blockSums.reduce((s, v) => s + v * v, 0) / (poolN * poolN)));
+  const poolP = tUpperP(poolMean / poolSe, poolG - 1);
   const gate = {
     folds: rk.length,
     incumbent: catLambda > 0 ? `33 categories, λ=${catLambda}` : 'no offsets',
@@ -1194,6 +1314,11 @@ function fitAll(snapshot: Snapshot): FittedAll {
     lam_pos: lamPos,
     parts: gateParts,
     passed: gateParts.every(Boolean),
+    pool_n: poolN,
+    pool_pos: poolPos,
+    pool_share: round4(poolPos / poolN),
+    pool_mean: round4(poolMean),
+    pool_p: round4(poolP),
   };
   const valueOpts: ValueOpts = hmKept ? hmOpts : macroAdopted ? { catLambda: macroLam, catGroup: macroMap } : catLambda > 0 ? { catLambda } : {};
   const adoptedLambda = macroAdopted ? macroLam : catLambda;
