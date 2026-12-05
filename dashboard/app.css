@@ -137,6 +137,11 @@ canvas.scatter{width:100%;max-width:660px;background:var(--bg);border:1px solid 
 .empty{padding:34px;text-align:center;color:var(--sub)}
 .noscript{color:var(--red);padding:20px}
 .stat .num,.catbar,.barval,.filters .count,.board td.num,.board th.num,.modelgrid .cell .v,.wfval,.sb b,.ev td.num,.ev th.num{font-variant-numeric:tabular-nums}
+.bandstrip{position:relative;height:54px;margin:8px 0 2px;background:var(--bg);border:1px solid var(--ln);border-radius:8px}
+.bs-outer{position:absolute;top:11px;height:9px;background:#46536b;border-radius:5px}
+.bs-inner{position:absolute;top:11px;height:9px;background:var(--gold);border-radius:5px}
+.bs-mark{position:absolute;top:6px;width:2px;height:19px;background:#fff}
+.bs-cap{position:absolute;left:10px;bottom:5px;font-size:11px;color:var(--sub)}
 @media (max-width:760px){
 main{padding:18px 12px 48px}
 h1{font-size:24px}
