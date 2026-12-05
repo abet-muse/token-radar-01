@@ -23,6 +23,21 @@
 // The farm plan is derived from the protocol's own record (category, chains, TVL,
 // age): the action, the capital, the gas cost of its chain, the hold and every cost
 // and time. No name is ever special-cased.
+//
+// Boundary handling, stated once and applied everywhere below:
+//   - Zero or negative TVL never divides: marketMultiples skips any live protocol
+//     with tvl_usd <= 0 or mcap_usd <= 0 before forming mcap / TVL, and skips any
+//     non-finite or non-positive multiple; a pre-token row with TVL 0 gets base 0
+//     and the implied floor below, never NaN or Infinity.
+//   - Missing values never propagate: a null change_7d scores as 0% growth (via
+//     finite()), a null or unparseable listed_at gives age null and the model
+//     substitutes unknown_age_days (365) for the maturity factor only, and a
+//     protocol with no chains gets breadth x1.00 and the neutral gas phrase.
+//   - Every factor is clamped before use: growth to [-60, +120] per cent, age to
+//     [0, 1095] days, extra chains to [0, 5]; implied value is floored at 1.
+//   - median() is only called on non-empty lists: marketMultiples checks
+//     all.length > 0 and falls back to 0.25 when the snapshot has no usable
+//     live-token protocol at all.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
